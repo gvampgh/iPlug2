@@ -448,7 +448,7 @@ template<class T> class GlyphRenderer
 public:
   static void Normal(unsigned char *gsrc, LICE_pixel *pout,
               int src_span, int dest_span, int width, int height,
-              int red, int green, int blue, int a256)
+              int red, int green, int blue, int pxa, int a256)
   {
     int y;
     if (a256==256)
@@ -459,7 +459,7 @@ public:
         for(x=0;x<width;x++)
         {
           unsigned char v=gsrc[x];
-          if (v) T::doPix((unsigned char *)(pout+x),red,green,blue,255,(int)v+1);
+          if (v) T::doPix((unsigned char *)(pout+x),red,green,blue,pxa,(int)v+1);
         }
         gsrc += src_span;
         pout += dest_span;
@@ -477,7 +477,7 @@ public:
           {
             int a=(v*a256)/256;
             if (a>256)a=256;
-            T::doPix((unsigned char *)(pout+x),red,green,blue,255,a);
+            T::doPix((unsigned char *)(pout+x),red,green,blue,pxa,a);
           }
         }
         gsrc += src_span;
@@ -487,21 +487,21 @@ public:
   }
   static void Mono(unsigned char *gsrc, LICE_pixel *pout,
               int src_span, int dest_span, int width, int height,
-              int red, int green, int blue, int alpha)
+              int red, int green, int blue, int pxa, int alpha)
   {
     int y;
     for(y=0;y<height;y++)
     {
       int x;
       for(x=0;x<width;x++)
-        if (gsrc[x]) T::doPix((unsigned char *)(pout+x),red,green,blue,255,alpha);
+        if (gsrc[x]) T::doPix((unsigned char *)(pout+x),red,green,blue,pxa,alpha);
       gsrc += src_span;
       pout += dest_span;
     }
   }
   static void Effect(unsigned char *gsrc, LICE_pixel *pout,
               int src_span, int dest_span, int width, int height,
-              int red, int green, int blue, int alpha, int r2, int g2, int b2)
+              int red, int green, int blue, int pxa, int alpha, int r2, int g2, int b2, int pxa2)
   {
     int y;
     for(y=0;y<height;y++)
@@ -512,8 +512,8 @@ public:
         unsigned char v=gsrc[x];
         if (v) 
         {
-          if (v==255) T::doPix((unsigned char *)(pout+x),red,green,blue,255,alpha);
-          else T::doPix((unsigned char *)(pout+x),r2,g2,b2,255,alpha);
+          if (v==255) T::doPix((unsigned char *)(pout+x),red,green,blue,pxa,alpha);
+          else T::doPix((unsigned char *)(pout+x),r2,g2,b2,pxa2,alpha);
         }
       }
       gsrc += src_span;
@@ -532,7 +532,7 @@ LICE_CachedFont::charEnt *LICE_CachedFont::findChar(unsigned short c)
 }
 
 bool LICE_CachedFont::DrawGlyph(LICE_IBitmap *bm, unsigned short c, 
-                                int xpos, int ypos, RECT *clipR)
+                                int xpos, int ypos, const RECT *clipR)
 {
   charEnt *ch = findChar(c);
 
@@ -553,7 +553,7 @@ bool LICE_CachedFont::DrawGlyph(LICE_IBitmap *bm, unsigned short c,
   if (xpos >= clipR->right || 
       ypos >= clipR->bottom ||
       xpos+ch->width <= clipR->left || 
-      ypos+ch->height <= clipR->top) return false;
+      ypos+ch->height <= clipR->top) return true; // would have drawn but out of bounds
 
   unsigned char *gsrc = m_cachestore.Get() + ch->base_offset-1;
   int src_span = ch->width;
@@ -612,6 +612,7 @@ bool LICE_CachedFont::DrawGlyph(LICE_IBitmap *bm, unsigned short c,
   int red=LICE_GETR(m_fg);
   int green=LICE_GETG(m_fg);
   int blue=LICE_GETB(m_fg);
+  int pxa=LICE_GETA(m_fg);
 
   if (m_flags&LICE_FONT_FLAG_FX_MONO)
   {
@@ -632,7 +633,7 @@ bool LICE_CachedFont::DrawGlyph(LICE_IBitmap *bm, unsigned short c,
       int avalint = (int) (alpha*256.0);
       if (avalint>256)avalint=256;
 
-      #define __LICE__ACTION(comb) GlyphRenderer<comb>::Mono(gsrc,pout,src_span,dest_span,width,height,red,green,blue,avalint)
+      #define __LICE__ACTION(comb) GlyphRenderer<comb>::Mono(gsrc,pout,src_span,dest_span,width,height,red,green,blue,pxa,avalint)
       __LICE_ACTION_NOSRCALPHA(mode,avalint, false);
       #undef __LICE__ACTION
     }
@@ -664,7 +665,8 @@ bool LICE_CachedFont::DrawGlyph(LICE_IBitmap *bm, unsigned short c,
       int r2=LICE_GETR(bkcol);
       int g2=LICE_GETG(bkcol);
       int b2=LICE_GETB(bkcol);
-      #define __LICE__ACTION(comb) GlyphRenderer<comb>::Effect(gsrc,pout,src_span,dest_span,width,height,red,green,blue,avalint,r2,g2,b2)
+      int pxa2=LICE_GETA(bkcol);
+      #define __LICE__ACTION(comb) GlyphRenderer<comb>::Effect(gsrc,pout,src_span,dest_span,width,height,red,green,blue,pxa,avalint,r2,g2,b2,pxa2)
       __LICE_ACTION_NOSRCALPHA(mode,avalint, false);
       #undef __LICE__ACTION
     }
@@ -672,7 +674,7 @@ bool LICE_CachedFont::DrawGlyph(LICE_IBitmap *bm, unsigned short c,
   else
   {
     int avalint = (int) (alpha*256.0);
-    #define __LICE__ACTION(comb) GlyphRenderer<comb>::Normal(gsrc,pout,src_span,dest_span,width,height,red,green,blue,avalint)
+    #define __LICE__ACTION(comb) GlyphRenderer<comb>::Normal(gsrc,pout,src_span,dest_span,width,height,red,green,blue,pxa,avalint)
     __LICE_ACTION_NOSRCALPHA(mode,avalint, false);
     #undef __LICE__ACTION
   }
@@ -765,6 +767,7 @@ const char *LICE_CachedFont::NextWordBreak(const char *str, int strcnt, int w)
 int LICE_CachedFont::DrawTextImpl(LICE_IBitmap *bm, const char *str, int strcnt, 
                                RECT *rect, UINT dtFlags)
 {
+  WDL_ASSERT((dtFlags & DT_SINGLELINE) || !(dtFlags & (DT_BOTTOM|DT_VCENTER))); // if DT_BOTTOM or DT_VCENTER used, must have DT_SINGLELINE
   if (!bm && !(dtFlags&DT_CALCRECT)) return 0;
 
   const int __sc = bm ? (int)bm->Extended(LICE_EXT_GET_SCALING,NULL) : 0;
@@ -794,6 +797,12 @@ int LICE_CachedFont::DrawTextImpl(LICE_IBitmap *bm, const char *str, int strcnt,
 
   if (dtFlags&DT_SINGLELINE) dtFlags &= ~DT_WORDBREAK;
 
+#ifndef _WIN32
+  const int lsadj = m_lsadj+3;
+#else
+  const int lsadj = m_lsadj;
+#endif
+
   // if using line-spacing adjustments (m_lsadj), don't allow native rendering 
   // todo: split rendering up into invidual lines and DrawText calls
 #ifndef LICE_TEXT_NONATIVE
@@ -806,7 +815,7 @@ int LICE_CachedFont::DrawTextImpl(LICE_IBitmap *bm, const char *str, int strcnt,
 #endif
       !(dtFlags & LICE_DT_USEFGALPHA) &&
       !(m_flags&LICE_FONT_FLAG_PRECALCALL) && !LICE_FONT_FLAGS_HAS_FX(m_flags) &&
-      (!m_lsadj || (dtFlags&DT_SINGLELINE))) || 
+      (!lsadj || (dtFlags&DT_SINGLELINE))) ||
       (m_line_height >= USE_NATIVE_RENDERING_FOR_FONTS_HIGHER_THAN) ) 
   {
 
@@ -1090,12 +1099,12 @@ finish_up_native_render:
         {
           if (m_flags&LICE_FONT_FLAG_VERTICAL)
           {
-            xpos+=m_line_height+m_lsadj;
+            xpos+=m_line_height+lsadj;
             ypos=0;
           }
           else
           {
-            ypos+=m_line_height+m_lsadj;
+            ypos+=m_line_height+lsadj;
             xpos=0;
           }
           if (dtFlags&DT_WORDBREAK) next_break=NULL;
@@ -1129,7 +1138,7 @@ finish_up_native_render:
           {
             if (str == next_break)
             {
-              xpos += m_line_height+m_lsadj;
+              xpos += m_line_height+lsadj;
               ypos=0;
               next_break=NULL;
             }
@@ -1142,7 +1151,7 @@ finish_up_native_render:
           {
             if (str == next_break)
             {
-              ypos += m_line_height+m_lsadj;
+              ypos += m_line_height+lsadj;
               xpos=0;
               next_break=NULL;
             }
@@ -1272,12 +1281,12 @@ finish_up_native_render:
       {
         if (m_flags&LICE_FONT_FLAG_VERTICAL) 
         {
-          xpos+=m_line_height+m_lsadj;
+          xpos+=m_line_height+lsadj;
           ypos=start_y;
         }
         else
         {
-          ypos+=m_line_height+m_lsadj;
+          ypos+=m_line_height+lsadj;
           xpos=start_x;
         }
         if (dtFlags&DT_WORDBREAK) next_break=NULL;
@@ -1313,7 +1322,7 @@ finish_up_native_render:
         {
           if (str == next_break)
           {
-            xpos += m_line_height+m_lsadj;
+            xpos += m_line_height+lsadj;
             ypos=start_y;
             next_break=NULL;
           }
@@ -1326,7 +1335,7 @@ finish_up_native_render:
         {
           if (str == next_break)
           {
-            ypos += m_line_height+m_lsadj;
+            ypos += m_line_height+lsadj;
             xpos=start_x;
             next_break=NULL;
           }
