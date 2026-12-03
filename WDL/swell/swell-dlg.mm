@@ -37,7 +37,9 @@
 #ifndef SWELL_NO_METAL
 #undef min
 #undef max
+#ifdef __SSE__
 #include <simd/simd.h>
+#endif
 #import <QuartzCore/CAMetalLayer.h>
 #import <Metal/Metal.h>
 #include "../assocarray.h"
@@ -51,7 +53,7 @@
     if ((sz).width > 16384.0) (sz).width = 16384.0; \
     if ((sz).height > 16384.0) (sz).height = 16384.0;
 
-static id __class_CAMetalLayer, __class_MTLRenderPassDescriptor, __class_MTLTextureDescriptor, __class_MTLRenderPipelineDescriptor, __class_MTLCompileOptions;
+static id __class_CAMetalLayer, __class_MTLTextureDescriptor;
 static id<MTLDevice> (*__MTLCreateSystemDefaultDevice)(void);
 static id<MTLDevice> (*__CGDirectDisplayCopyCurrentMetalDevice)(CGDirectDisplayID);
 
@@ -154,55 +156,46 @@ static void swellRenderOptimizely(int passflags, SWELL_hwndChild *view, HDC hdc,
 static LRESULT SWELL_SendMouseMessage(SWELL_hwndChild *slf, int msg, NSEvent *event);
 static LRESULT SWELL_SendMouseMessageImpl(SWELL_hwndChild *slf, int msg, NSEvent *theEvent)
 {
- 
   NSView *capv=(NSView *)GetCapture();
   if (capv && capv != slf && [capv window] == [slf window] && [capv isKindOfClass:[SWELL_hwndChild class]])
     return SWELL_SendMouseMessage((SWELL_hwndChild*)capv,msg,theEvent);
-  
+
   if (slf->m_hashaddestroy||!slf->m_wndproc) return -1;
-  
-  NSPoint swellProcessMouseEvent(int msg, NSView *view, NSEvent *event);
-  
-  NSPoint pt = swellProcessMouseEvent(msg,slf,theEvent);
-  unsigned short xpos=(int)floor(pt.x + 0.5);
-  unsigned short ypos=(int)floor(pt.y + 0.5);
-  
-  LRESULT htc=HTCLIENT;
-  if (msg != WM_MOUSEWHEEL && msg != WM_MOUSEHWHEEL && !capv) 
-  { 
-    DWORD p=GetMessagePos(); 
-    htc=slf->m_wndproc((HWND)slf,WM_NCHITTEST,0,p); 
-    if (slf->m_hashaddestroy||!slf->m_wndproc) return -1; // if somehow WM_NCHITTEST destroyed us, bail
-    
-    if (htc!=HTCLIENT) 
-    { 
-      if (msg==WM_MOUSEMOVE) return slf->m_wndproc((HWND)slf,WM_NCMOUSEMOVE,htc,p); 
-      if (msg==WM_LBUTTONUP) return slf->m_wndproc((HWND)slf,WM_NCLBUTTONUP,htc,p); 
-      if (msg==WM_LBUTTONDOWN) return slf->m_wndproc((HWND)slf,WM_NCLBUTTONDOWN,htc,p); 
-      if (msg==WM_LBUTTONDBLCLK) return slf->m_wndproc((HWND)slf,WM_NCLBUTTONDBLCLK,htc,p); 
-      if (msg==WM_RBUTTONUP) return slf->m_wndproc((HWND)slf,WM_NCRBUTTONUP,htc,p); 
-      if (msg==WM_RBUTTONDOWN) return slf->m_wndproc((HWND)slf,WM_NCRBUTTONDOWN,htc,p); 
-      if (msg==WM_RBUTTONDBLCLK) return slf->m_wndproc((HWND)slf,WM_NCRBUTTONDBLCLK,htc,p); 
-      if (msg==WM_MBUTTONUP) return slf->m_wndproc((HWND)slf,WM_NCMBUTTONUP,htc,p); 
-      if (msg==WM_MBUTTONDOWN) return slf->m_wndproc((HWND)slf,WM_NCMBUTTONDOWN,htc,p); 
-      if (msg==WM_MBUTTONDBLCLK) return slf->m_wndproc((HWND)slf,WM_NCMBUTTONDBLCLK,htc,p); 
-    } 
-  } 
-  
-  int l=0;
+
   if (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL)
   {
+    const LONG p = NSPOINT_TO_LONG([[theEvent window] convertBaseToScreen:[theEvent locationInWindow]]);
     float dw = (msg == WM_MOUSEWHEEL ? [theEvent deltaY] : [theEvent deltaX]);
-    l = MAKELONG(0, (int)(dw*60.0));
-    // put todo: modifiers into low word of l?
-    
-    POINT p;
-    GetCursorPos(&p);
-    return slf->m_wndproc((HWND)slf,msg,l,MAKELONG(p.x&0xffff,p.y));
+    int l = MAKELONG(0, (int)(dw*60.0));
+    return slf->m_wndproc((HWND)slf,msg,l,p);
   }
 
-  LRESULT ret=slf->m_wndproc((HWND)slf,msg,l,MAKELONG(xpos&0xffff,ypos));
-  
+  LRESULT htc=HTCLIENT;
+  if (!capv)
+  {
+    const LONG p = NSPOINT_TO_LONG([[theEvent window] convertBaseToScreen:[theEvent locationInWindow]]);
+    htc=slf->m_wndproc((HWND)slf,WM_NCHITTEST,0,p);
+    if (slf->m_hashaddestroy||!slf->m_wndproc) return -1; // if somehow WM_NCHITTEST destroyed us, bail
+
+    if (htc!=HTCLIENT)
+    {
+      if (msg==WM_MOUSEMOVE) return slf->m_wndproc((HWND)slf,WM_NCMOUSEMOVE,htc,p);
+      if (msg==WM_LBUTTONUP) return slf->m_wndproc((HWND)slf,WM_NCLBUTTONUP,htc,p);
+      if (msg==WM_LBUTTONDOWN) return slf->m_wndproc((HWND)slf,WM_NCLBUTTONDOWN,htc,p);
+      if (msg==WM_LBUTTONDBLCLK) return slf->m_wndproc((HWND)slf,WM_NCLBUTTONDBLCLK,htc,p);
+      if (msg==WM_RBUTTONUP) return slf->m_wndproc((HWND)slf,WM_NCRBUTTONUP,htc,p);
+      if (msg==WM_RBUTTONDOWN) return slf->m_wndproc((HWND)slf,WM_NCRBUTTONDOWN,htc,p);
+      if (msg==WM_RBUTTONDBLCLK) return slf->m_wndproc((HWND)slf,WM_NCRBUTTONDBLCLK,htc,p);
+      if (msg==WM_MBUTTONUP) return slf->m_wndproc((HWND)slf,WM_NCMBUTTONUP,htc,p);
+      if (msg==WM_MBUTTONDOWN) return slf->m_wndproc((HWND)slf,WM_NCMBUTTONDOWN,htc,p);
+      if (msg==WM_MBUTTONDBLCLK) return slf->m_wndproc((HWND)slf,WM_NCMBUTTONDBLCLK,htc,p);
+    }
+  }
+
+  NSPoint swellProcessMouseEvent(int msg, NSView *view, NSEvent *event);
+
+  LRESULT ret=slf->m_wndproc((HWND)slf,msg,0, NSPOINT_TO_LONG(swellProcessMouseEvent(msg,slf,theEvent)));
+
   if (msg==WM_LBUTTONUP || msg==WM_RBUTTONUP || msg==WM_MOUSEMOVE || msg==WM_MBUTTONUP) {
     if (!GetCapture() && (slf->m_hashaddestroy || !slf->m_wndproc || !slf->m_wndproc((HWND)slf,WM_SETCURSOR,(WPARAM)slf,MAKELONG(htc,msg)))) {
       NSCursor *arr= [NSCursor arrowCursor];
@@ -474,7 +467,8 @@ static int DelegateMouseMove(NSView *view, NSEvent *theEvent)
     for (NSInteger x = kw ? -1 : 0; x < cnt; x ++)
     {
       NSWindow *wnd = x < 0 ? kw : [windows objectAtIndex:x];
-      if (wnd && [wnd isVisible])
+      if (wnd && [wnd isVisible] && HTTRANSPARENT != SendMessage((HWND)wnd, WM_NCHITTEST, 0,
+            MAKELPARAM((int)floor(screen_p.x+0.5), (int)floor(screen_p.y+0.5))))
       {
         NSRect fr=[wnd frame];
         if (screen_p.x >= fr.origin.x && screen_p.x < fr.origin.x + fr.size.width &&
@@ -560,13 +554,14 @@ struct swell_metal_device_ctx {
   }
 
   id<MTLCommandQueue> m_commandQueue;
-  id<MTLCommandBuffer> m_commandBuffer;
+  id<MTLCommandBuffer> m_commandBuffer; // only used for presentation
 
   void present()
   {
     if (m_commandBuffer)
     {
       [m_commandBuffer commit];
+      [m_commandBuffer waitUntilCompleted];
       [m_commandBuffer release];
       m_commandBuffer = NULL;
     }
@@ -586,6 +581,14 @@ static bool s_mtl_in_update;
   s_metal_devicelist_updcnt++;
 }
 @end
+
+static id<MTLDevice> mtl_def_device()
+{
+  static id<MTLDevice> def;
+  if (!def && __MTLCreateSystemDefaultDevice) def = __MTLCreateSystemDefaultDevice();
+  return def;
+}
+
 #endif
 
 @implementation SWELL_hwndChild : NSView 
@@ -651,8 +654,13 @@ static bool s_mtl_in_update;
     if ([[self window] contentView] == self && [[self window] respondsToSelector:@selector(swellDestroyAllOwnedWindows)])
       [(SWELL_ModelessWindow*)[self window] swellDestroyAllOwnedWindows];
 
+    if (m_wndproc) m_wndproc((HWND)self,WM_NCDESTROY,0,0);
     if (GetCapture()==(HWND)self) ReleaseCapture(); 
     SWELL_MessageQueue_Clear((HWND)self); 
+
+#ifndef SWELL_NO_METAL
+    if (m_use_metal>0) swell_removeMetalDirty(self);
+#endif
     
     if (m_menu) 
     {
@@ -681,6 +689,15 @@ static bool s_mtl_in_update;
   return m_wndproc ? m_wndproc((HWND)self,msg,wParam,lParam) : 0;
 }
 
+- (BOOL) clipsToBounds
+{
+  return YES;
+}
+
+- (BOOL) isEnabled
+{
+  return m_enabled;
+}
 - (void) setEnabled:(BOOL)en
 { 
   m_enabled=en?1:0; 
@@ -900,7 +917,7 @@ static bool s_mtl_in_update;
       }
       else
       {
-        NMLISTVIEW nmhdr={{(HWND)sender,(UINT_PTR)[sender tag],LVN_ITEMCHANGED},(int)[sender selectedRow],0};
+        NMLISTVIEW nmhdr={{(HWND)sender,(UINT_PTR)[sender tag],LVN_ITEMCHANGED},(int)[sender selectedRow],0,LVIS_SELECTED,0};
         if (m_wndproc&&!m_hashaddestroy) m_wndproc((HWND)self,WM_NOTIFY,(int)[sender tag],(LPARAM)&nmhdr);
       }
       swell_ignore_listview_changes--;
@@ -1083,14 +1100,11 @@ static bool s_mtl_in_update;
     m_paintctx_used=1;
     ps->hdc = m_paintctx_hdc;
     ps->fErase=false;
-    NSRECT_TO_RECT(&ps->rcPaint,m_paintctx_rect);
 
-    // should NC_CALCSIZE to convert, but this will be good enough to fix this small scrollbar overdraw bug
-    RECT r;
+    RECT r,r2;
+    NSRECT_TO_RECT(&r2,m_paintctx_rect);
     GetClientRect((HWND)self,&r);
-    if (ps->rcPaint.right > r.right) ps->rcPaint.right = r.right;
-    if (ps->rcPaint.bottom > r.bottom) ps->rcPaint.bottom = r.bottom;
-    
+    IntersectRect(&ps->rcPaint, &r2, &r);
   }
 }
 
@@ -1195,11 +1209,18 @@ static bool s_mtl_in_update;
 - (id)initChild:(SWELL_DialogResourceIndex *)resstate Parent:(NSView *)parent dlgProc:(DLGPROC)dlgproc Param:(LPARAM)par
 {
   NSRect contentRect=NSMakeRect(0,0,resstate ? resstate->width : 300,resstate ? resstate->height : 200);
+  const int dlg_dpi = SWELL_osx_dialog_scaling(NULL);
+  if (resstate && (resstate->windowTypeFlags & SWELL_DLG_WS_DEFAULT_SCALING))
+  {
+    contentRect.size.width = floor(dlg_dpi * SWELL_DLGSCALE_FACTOR * contentRect.size.width + 0.5);
+    contentRect.size.height = floor(dlg_dpi  * SWELL_DLGSCALE_FACTOR * contentRect.size.height + 0.5);
+  }
   if (!(self = [super initWithFrame:contentRect])) return self;
 
   m_classname=NULL;
   memset(m_access_cacheptrs,0,sizeof(m_access_cacheptrs));
   m_allow_nomiddleman=1;
+  m_dlg_dpi = dlg_dpi;
   m_isdirty=3;
   m_glctx=NULL;
   m_enabled=TRUE;
@@ -1344,10 +1365,25 @@ static bool s_mtl_in_update;
   return m_isopaque;
 }
 
+#define SIZE_IN_LAYOUT_VERSION 0x1300 // macOS 0x1070 (10.7)+ should support this, but doesn't seem to be needed for macOS 12 at least. (confirmed needed on 26)
+#define SIZE_IN_LAYOUT() (SWELL_GetOSXVersion() >= SIZE_IN_LAYOUT_VERSION && [[self window] contentView] == self && ![self isHiddenOrHasHiddenAncestor])
+
+- (void)layout
+{
+  [super layout];
+  if (m_wndproc && !m_hashaddestroy && SIZE_IN_LAYOUT())
+  {
+    m_wndproc((HWND)self,WM_SIZE,0,0);
+  }
+}
+
 - (void)setFrame:(NSRect)frameRect 
 {
   [super setFrame:frameRect];
-  if (m_wndproc&&!m_hashaddestroy) m_wndproc((HWND)self,WM_SIZE,0,0);
+  if (m_wndproc && !m_hashaddestroy && !SIZE_IN_LAYOUT())
+  {
+    m_wndproc((HWND)self,WM_SIZE,0,0);
+  }
   HWND par = GetParent((HWND)self);
   if (par) InvalidateRect(par,NULL,FALSE);
 } 
@@ -1500,9 +1536,6 @@ static bool s_mtl_in_update;
   if (m_use_metal != 1 && m_use_metal != 2) return;
   const bool direct_mode = m_use_metal == 1;
 
-  CAMetalLayer *layer = (CAMetalLayer *)[self layer];
-  layer.framebufferOnly = NO;
-
   id<MTLDevice> device = m_metal_device;
 
   static bool reg;
@@ -1530,12 +1563,12 @@ static bool s_mtl_in_update;
       [device release];
   }
 
-  if (!device)
-  {
-    static id<MTLDevice> def;
-    if (!def) def = __MTLCreateSystemDefaultDevice();
-    device = def;
-  }
+  if (!device) device=mtl_def_device();
+
+  CAMetalLayer *layer = (CAMetalLayer *)[self layer];
+
+  // this might happen if a caller calls SWELL_SetMetal too late after drawing has already occurred (and the backing layer was already created)
+  if (WDL_NOT_NORMALLY(![layer respondsToSelector:@selector(setFramebufferOnly:)])) return;
 
   if (device != m_metal_device)
   {
@@ -1544,8 +1577,7 @@ static bool s_mtl_in_update;
     m_metal_device = device;
     [layer setDevice:device];
     swell_metal_set_layer_gravity(layer,m_metal_gravity ^ ([self isFlipped] ? 2 : 0));
-    if (m_use_metal==1)
-      layer.framebufferOnly = NO;
+    layer.framebufferOnly = NO;
     [layer setPixelFormat:MTLPixelFormatBGRA8Unorm];
 
     if (!direct_mode) [m_metal_texture release];
@@ -1563,6 +1595,7 @@ static bool s_mtl_in_update;
   swell_metal_device_ctx *ctx = s_metal_devices.Get((INT_PTR)device);
   if (!ctx)
   {
+    NSLog(@"swell-cocoa: creating metal device context for %p %@\n",device,device.name);
     ctx = new swell_metal_device_ctx;
     s_metal_devices.Insert((INT_PTR)device, ctx);
   }
@@ -1628,6 +1661,10 @@ static bool s_mtl_in_update;
     return;
   }
 
+#ifdef _DEBUG
+  if (forRect && !IsWindowVisible((HWND)self))
+    NSLog(@"swell-metal: drawing to hidden window %@, fix caller\n",self);
+#endif
 
   id<MTLTexture> tex = (id<MTLTexture>) m_metal_texture;
   if (!tex) return; // this can happen if GetDC()/ReleaseDC() are called before the first WM_PAINT
@@ -1675,8 +1712,32 @@ static bool s_mtl_in_update;
     [ctx->m_commandBuffer retain];
   }
 
-  id<MTLBlitCommandEncoder> encoder = [ctx->m_commandBuffer blitCommandEncoder];
+  id<MTLCommandBuffer> cb = [ctx->m_commandQueue commandBuffer];
+  if (WDL_NOT_NORMALLY(cb == NULL))
+    cb = ctx->m_commandBuffer; // backup, run commands in the presentation buffer
 
+  id<MTLBlitCommandEncoder> encoder = [cb blitCommandEncoder];
+  if (WDL_NOT_NORMALLY(encoder == NULL))
+  {
+    NSLog(@"swell-cocoa: metal blitCommandEncoder failure\n");
+  }
+
+  const int texw = [(id<MTLTexture>) m_metal_texture width];
+  const int texh = [(id<MTLTexture>) m_metal_texture height];
+  if (texw < bounds.size.width)
+  {
+#ifdef _DEBUG
+    NSLog(@"swell-cocoa: texture width mismatch %d vs %.0f\n",texw,bounds.size.width);
+#endif
+    bounds.size.width = texw;
+  }
+  if (texh < bounds.size.height)
+  {
+#ifdef _DEBUG
+    NSLog(@"swell-cocoa: texture height mismatch %d vs %.0f\n",texh,bounds.size.height);
+#endif
+    bounds.size.height = texh;
+  }
   [encoder copyFromTexture:m_metal_texture
     sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
       sourceSize:MTLSizeMake(bounds.size.width,bounds.size.height,1.0)
@@ -1684,6 +1745,9 @@ static bool s_mtl_in_update;
       destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
 
   [encoder endEncoding];
+
+  if (cb != ctx->m_commandBuffer)
+    [cb commit];
 
   [ctx->m_commandBuffer presentDrawable:drawable];
 
@@ -2470,10 +2534,27 @@ NSView **g_swell_mac_foreign_key_event_sink;
 
 SWELLDIALOGCOMMONIMPLEMENTS_WND(0)
 
+-(id)_setFrame:(NSRect)r fromAdjustmentToScreen:(NSScreen *)scr anchorIfNeeded:(void *)anch animate:(int)anim
+{
+  if (m_disableMonitorAutosize)
+    return nil;
+
+  SEL sel = @selector(_setFrame:fromAdjustmentToScreen:anchorIfNeeded:animate:);
+  if (WDL_NOT_NORMALLY(![super respondsToSelector:sel])) return nil;
+
+  id (*send_msg)(struct objc_super *, SEL, NSRect, NSScreen*, void*, int) = (id (*)(struct objc_super *, SEL, NSRect, NSScreen*, void*, int)) &objc_msgSendSuper;
+  struct objc_super sup = {
+    self,
+    [self superclass]
+  };
+  return send_msg(&sup, sel, r, scr, anch, anim);
+}
+
 
 - (id)initModelessForChild:(HWND)child owner:(HWND)owner styleMask:(unsigned int)smask
 {
   INIT_COMMON_VARS
+  m_disableMonitorAutosize = false;
   m_wantInitialKeyWindowOnShow=0;
   m_wantraiseamt=0;
   lastFrameSize.width=lastFrameSize.height=0.0f;
@@ -2515,6 +2596,7 @@ SWELLDIALOGCOMMONIMPLEMENTS_WND(0)
 - (id)initModeless:(SWELL_DialogResourceIndex *)resstate Parent:(HWND)parent dlgProc:(DLGPROC)dlgproc Param:(LPARAM)par outputHwnd:(HWND *)hwndOut forceStyles:(unsigned int)smask
 {
   INIT_COMMON_VARS
+  m_disableMonitorAutosize = false;
   m_wantInitialKeyWindowOnShow=0;
   m_wantraiseamt=0;
 
@@ -2522,6 +2604,11 @@ SWELLDIALOGCOMMONIMPLEMENTS_WND(0)
   
   int w = (resstate ? resstate->width : 10);
   int h = (resstate ? resstate->height : 10);
+  if (resstate && (resstate->windowTypeFlags & SWELL_DLG_WS_DEFAULT_SCALING))
+  {
+    w = (int)(SWELL_osx_dialog_scaling(NULL) * SWELL_DLGSCALE_FACTOR * w + 0.5);
+    h = (int)(SWELL_osx_dialog_scaling(NULL) * SWELL_DLGSCALE_FACTOR * h + 0.5);
+  }
   
   int wx, wy;
   GetInitialWndPos(parent, h, &wx, &wy);  
@@ -2637,6 +2724,12 @@ SWELLDIALOGCOMMONIMPLEMENTS_WND(1)
   INIT_COMMON_VARS
   
   NSRect contentRect=NSMakeRect(0,0,resstate->width,resstate->height);
+  if (resstate->windowTypeFlags & SWELL_DLG_WS_DEFAULT_SCALING)
+  {
+    contentRect.size.width = floor(SWELL_osx_dialog_scaling(NULL) * SWELL_DLGSCALE_FACTOR * contentRect.size.width + 0.5);
+    contentRect.size.height = floor(SWELL_osx_dialog_scaling(NULL) * SWELL_DLGSCALE_FACTOR * contentRect.size.height + 0.5);
+  }
+
   unsigned int sf=(NSTitledWindowMask|NSClosableWindowMask|((resstate->windowTypeFlags&SWELL_DLG_WS_RESIZABLE)? NSResizableWindowMask : 0));
   if (!(self = [super initWithContentRect:contentRect styleMask:sf backing:NSBackingStoreBuffered defer:NO])) return self;
 
@@ -3543,7 +3636,7 @@ NSArray* SWELL_DoDragDrop(NSURL* droplocation)
         
         int digits=0;
         int i;
-        for (i=0; i < 3 && len > i+1 && isdigit(p[len-i-1]); ++i) ++digits;
+        for (i=0; i < 3 && len > i+1 && isdigit_safe(p[len-i-1]); ++i) ++digits;
         if (len > digits+1 && (p[len-digits-1] == ' ' || p[len-digits-1] == '-' || p[len-digits-1] == '_'))         
         {
           incr=atoi(p+len-digits);
@@ -3882,10 +3975,7 @@ static bool mtl_init()
     if (__MTLCreateSystemDefaultDevice &&
         __MTLCopyAllDevices &&
         (__class_CAMetalLayer = objc_getClass("CAMetalLayer")) &&
-        (__class_MTLRenderPassDescriptor = objc_getClass("MTLRenderPassDescriptor")) &&
-        (__class_MTLRenderPipelineDescriptor = objc_getClass("MTLRenderPipelineDescriptor")) &&
-        (__class_MTLTextureDescriptor = objc_getClass("MTLTextureDescriptor")) &&
-        (__class_MTLCompileOptions = objc_getClass("MTLCompileOptions"))
+        (__class_MTLTextureDescriptor = objc_getClass("MTLTextureDescriptor"))
         )
     {
       NSArray *ar = __MTLCopyAllDevices();
@@ -3900,6 +3990,16 @@ static bool mtl_init()
   }
 
   return state>0;
+}
+
+bool swell_get_default_metal_devicename(char *buf, int bufsz)
+{
+  if (!mtl_init()) return false;
+  id<MTLDevice> dev = mtl_def_device();
+  if (!dev) return false;
+  buf[0]=0;
+  SWELL_CFStringToCString(dev.name,buf,bufsz);
+  return buf[0]!=0;
 }
 
 
@@ -4109,6 +4209,10 @@ static void SWELL_Metal_WriteTex(SWELL_hwndChild *wnd, const unsigned int *srcbu
         else if (layer.contentsScale != (retina_hint ? 2.0 : 1.0))
           layer.contentsScale = retina_hint ? 2.0 : 1.0;
         tex = [(wnd->m_metal_drawable = [layer nextDrawable]) texture];
+        if (WDL_NOT_NORMALLY(!tex))
+        {
+          NSLog(@"swell-cocoa: error creating metal texture for direct mode\n");
+        }
         wnd->m_metal_texture = tex;
       }
     }
@@ -4125,6 +4229,10 @@ static void SWELL_Metal_WriteTex(SWELL_hwndChild *wnd, const unsigned int *srcbu
         textureDescriptor.height = want_h;
         tex = [wnd->m_metal_device newTextureWithDescriptor:textureDescriptor];
         wnd->m_metal_texture = tex;
+        if (WDL_NOT_NORMALLY(!tex))
+        {
+          NSLog(@"swell-cocoa: error creating metal texture for full mode\n");
+        }
 
         [textureDescriptor release];
       }
@@ -4237,7 +4345,7 @@ void SWELL_Metal_Blit(void *_tex, const unsigned int *srcbuf, int x, int y, int 
       }
     }
 
-    if (use_alpha && WDL_NORMALLY(wnd->m_metal_texture))
+    if (use_alpha && wnd->m_metal_texture)
     {
       id<MTLTexture> tex = (id<MTLTexture>) wnd->m_metal_texture;
       const int texw = (int)tex.width, texh = (int)tex.height;
@@ -4329,7 +4437,7 @@ int SWELL_EnableMetal(HWND hwnd, int mode)
 }
 
 
-void swell_updateAllMetalDirty() // run from a timer, or called by UpdateWindow()
+void swell_updateAllMetalDirty(HWND hForce) // run from a timer, or called by UpdateWindow()
 {
 #ifndef SWELL_NO_METAL
   if (s_mtl_in_update || !s_mtl_dirty_list.GetSize()) return;
@@ -4354,7 +4462,10 @@ void swell_updateAllMetalDirty() // run from a timer, or called by UpdateWindow(
       NSUInteger (*send_msg)(id, SEL) = (NSUInteger (*)(id, SEL))objc_msgSend;
       lw_occluded = w && !(send_msg(w, @selector(occlusionState))&2);
     }
-    if (lw_occluded) continue;
+    if (lw_occluded)
+    {
+      if ((HWND)slf != hForce) continue;
+    }
 
     const RECT tr = slf->m_metal_in_needref_rect;
     s_mtl_dirty_list.Delete(x);
@@ -4381,6 +4492,11 @@ void swell_updateAllMetalDirty() // run from a timer, or called by UpdateWindow(
 void swell_addMetalDirty(SWELL_hwndChild *slf, const RECT *r, bool isReleaseDC)
 {
   if (!slf) return;
+  #ifdef _DEBUG
+  if (!IsWindowVisible((HWND)slf))
+    NSLog(@"swell-metal: addMetalDirty %@, fix caller\n",slf);
+  #endif
+
   if (isReleaseDC)
   {
     // just tag it dirty

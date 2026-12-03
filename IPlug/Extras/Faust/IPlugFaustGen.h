@@ -1,266 +1,125 @@
 /*
  ==============================================================================
- 
- This file is part of the iPlug 2 library. Copyright (C) the iPlug 2 developers. 
- 
+
+ This file is part of the iPlug 2 library. Copyright (C) the iPlug 2 developers.
+
  See LICENSE.txt for  more info.
- 
+
  ==============================================================================
 */
 
 #pragma once
 
-#ifndef FAUST_COMPILED
-#define FAUST_BLOCK(class, member, file, nvoices, rate) FaustGen member {#class, file, nvoices, rate}
+/**
+ * @file
+ * @copydoc FaustGen
+ *
+ * Include this file to use FAUST_BLOCK, which declares a Faust DSP member that is either:
+ * - a FaustGen, which compiles a .dsp file at runtime with the libfaust interpreter backend and recompiles it when it changes (for development), or
+ * - a Faust_<class> statically compiled with the IPlugFaust_arch.cpp architecture file, if FAUST_COMPILED is defined (for release builds).
+ *   FaustCode.hpp must include the generated classes. The CMake Faust module (iplug_add_faust()) generates it.
+ *
+ * @param class The name of the generated class (Faust's -cn argument)
+ * @param member The name of the member variable
+ * @param file The absolute path of the .dsp file (only used by FaustGen)
+ * @param nVoices The number of polyphonic voices, if the DSP doesn't declare "[nvoices:N]" in its options */
+
+#ifdef FAUST_COMPILED
+  #include "FaustCode.hpp"
+  #define FAUST_BLOCK(class, member, file, nVoices) Faust_##class member {#class, file, nVoices}
 #else
-#define FAUST_BLOCK(class, member, file, nvoices, rate) Faust_##class member {#class, file, nvoices, rate}
-// if this file is not found, you need to run the code without FAUST_COMPILED defined and make sure to call CompileCPP();
-#include "FaustCode.hpp"
-using FaustGen = iplug::IPlugFaust; // not used, except for CompileCPP();
+  #define FAUST_BLOCK(class, member, file, nVoices) iplug::FaustGen member {#class, file, nVoices}
 #endif
 
 #ifndef FAUST_COMPILED
 
-#include <iostream>
+#include <functional>
+#include <memory>
 #include <string>
-#include <set>
 #include <vector>
-#include <map>
 
-#include "IPlugPlatform.h"
-#include "IPlugConstants.h"
-#include "IPlugPaths.h"
-
-#include <sys/stat.h>
-
-#if defined OS_MAC || defined OS_LINUX
-typedef struct stat StatType;
-typedef timespec StatTime;
-
-static inline int GetStat(const char* path, StatType* pStatbuf) { return stat(path, pStatbuf); }
-static inline StatTime GetModifiedTime(StatType &s) { return s.st_mtimespec; }
-static inline bool Equal(StatTime a, StatTime b) { return (a.tv_sec == b.tv_sec && a.tv_nsec == b.tv_nsec); }
-static inline StatTime TimeZero()
-{
-  StatTime ts;
-  ts.tv_sec = 0;
-  ts.tv_nsec = 0;
-  return ts;
-}
-#else //OS_WIN
-typedef struct _stat64i32 StatType;
-typedef time_t StatTime;
-
-static inline int GetStat(const char* path, StatType* pStatbuf)
-{
-  wchar_t utf16str[MAX_PATH];
-  iplug::UTF8ToUTF16(utf16str, path, MAX_PATH);
-  return _wstat(utf16str, pStatbuf);
-}
-static inline StatTime GetModifiedTime(StatType &s) { return s.st_mtime; }
-static inline bool Equal(StatTime a, StatTime b) { return a == b; }
-static inline StatTime TimeZero() { return (StatTime) 0; }
-#endif
-
-#include "faust/dsp/llvm-dsp.h"
 #include "IPlugFaust.h"
-#include "IPlugTimer.h"
 
-#include "mutex.h"
-
-#ifdef OS_WIN
-#pragma comment(lib, "faust.lib")
-#else
-#include <libgen.h>
+#ifndef FAUST_RECOMPILE_INTERVAL
+  #define FAUST_RECOMPILE_INTERVAL 1000 // ms
 #endif
 
-#define DEFAULT_SOURCE_CODE_FMT_STR_FX "import(\"stdfaust.lib\");\nprocess=par(i,%i,_);"
-#define DEFAULT_SOURCE_CODE_FMT_STR_INSTRUMENT "import(\"stdfaust.lib\");\nprocess=par(i,%i,0);"
-
-#define FAUSTGEN_VERSION "1.19"
-#define LLVM_OPTIMIZATION -1  // means 'maximum'
-
-#define FAUST_CLASS_PREFIX "F"
-#define FAUST_RECOMPILE_INTERVAL 5000 //ms
-
-#ifndef FAUST_EXE
-  #if defined OS_MAC || defined OS_LINUX
-    #define FAUST_EXE "/usr/local/bin/faust"
-  #else
-    #define FAUST_EXE "C:\\\"Program Files\"\\Faust\\bin\\faust.exe"//Double quotes around "Program Files" because of whitespace
-  #endif
-#endif
-
-#ifndef FAUST_DLL_PATH
-  #if defined OS_MAC || defined OS_LINUX
-    #define FAUST_DLL_PATH "/usr/local/lib/"
-  #else
-    #define FAUST_DLL_PATH "C:\\Program Files\\Faust\\lib"
-  #endif
-#endif
+class interpreter_dsp_factory;
 
 BEGIN_IPLUG_NAMESPACE
 
+/** FaustGen compiles Faust code at runtime using the libfaust interpreter backend, so that the DSP can be edited while the plug-in is running.
+ * The interpreter is much slower than compiled code, so use it for development and switch to the statically compiled DSP (FAUST_COMPILED) for release builds.
+ * All methods except ProcessBlock() and ProcessMidiMsg() must be called on the main thread. */
 class FaustGen : public IPlugFaust
 {
-  class Factory
-  {
-#ifdef OS_MAC
-    static std::string GetLLVMArchStr()
-    {
-      int tmp;
-      return (sizeof(&tmp) == 8) ? "" : "i386-apple-darwin10.6.0";
-    }
-#else
-    static std::string GetLLVMArchStr()
-    {
-      return "";
-    }
-
-    static std::string getTarget() { return ""; }
-
-#endif
-
-    //static const char *getCodeSize()
-    //{
-    //  int tmp;
-    //  return (sizeof(&tmp) == 8) ? "64 bits" : "32 bits";
-    //}
-
-    friend class FaustGen;
-
-  public:
-    Factory(const char* name, const char* libPath, const char* drawPath, const char* inputDSP);
-    ~Factory();
-
-    Factory(const Factory&) = delete;
-    Factory& operator=(const Factory&) = delete;
-      
-    llvm_dsp_factory* CreateFactoryFromBitCode();
-    llvm_dsp_factory* CreateFactoryFromSourceCode();
-    
-    /** If DSP already exists will return it, otherwise create it
-     * @return pointer to the DSP instance */
-    ::dsp* GetDSP(int maxInputs, int maxOutputs, const MidiHandlerPtr& handler);
-
-    void FreeDSPFactory();
-    void SetDefaultCompileOptions();
-    void PrintCompileOptions();
-
-    int GetInstanceID() { return mInstanceIdx; }
-    const char* GetName() { return mName.Get(); }
-    const char* GetSourceCode() { return mSourceCodeStr.Get(); }
-
-    void UpdateSourceCode(const char* str);
-
-    ::dsp* CreateDSPInstance(const MidiHandlerPtr& handler, int nVoices = 0);
-    void AddInstance(FaustGen* pDSP) { mInstances.insert(pDSP); }
-    void RemoveInstance(FaustGen* pDSP);
-
-    bool LoadFile(const char* file);
-    bool WriteToFile(const char* file);
-    void SetCompileOptions(std::initializer_list<const char*> options);
-
-  private:
-    void AddLibraryPath(const char* libraryPath);
-    void AddCompileOption(const char* key, const char* value = "");
-  private:
-    struct FMeta : public Meta
-    {
-      void declare(const char* key, const char* value) override
-      {
-        DBGMSG("FaustGen: metadata:\n");
-
-        if ((strcmp("name", key) == 0) || (strcmp("author", key) == 0))
-        {
-          DBGMSG("\t\tkey:%s : %s\n", key, value);
-        }
-        items.AddUnsorted(key, value);
-      }
-
-      const std::string get(const char* key, const char* value)
-      {
-        return items.Get(key, value);
-      }
-
-      WDL_StringKeyedArray<const char*> items;
-    };
-
-  private:
-    int mInstanceIdx;
-    WDL_Mutex mDSPMutex;
-    std::set<FaustGen*> mInstances;
-
-    llvm_dsp_factory* mLLVMFactory = nullptr;
-    WDL_FastString mSourceCodeStr;
-    WDL_FastString mBitCodeStr;
-    WDL_String mDrawPath;
-    WDL_String mName;
-
-    std::vector<std::string> mLibraryPaths;
-    std::vector<std::string> mOptions;
-    std::vector<std::string> mCompileOptions;
-
-    int mNInputs = 0;
-    int mNOutputs = 0;
-    int mOptimizationLevel = LLVM_OPTIMIZATION;
-    static int sFactoryCounter;
-    static std::map<std::string, Factory*> sFactoryMap;
-    WDL_String mInputDSPFile;
-    StatTime mPreviousTime;
-  };
 public:
-
-  FaustGen(const char* name, const char* inputDSPFile = 0, int nVoices = 1, int rate = 1,
-           const char* outputCPPFile = 0, const char* drawPath = 0, const char* libraryPath = FAUST_SHARE_PATH);
-
+  /** @param name A name for the DSP
+   * @param inputDSPFile The absolute path of a .dsp file to load. Its folder is added to the library search paths.
+   * @param nVoices Number of polyphonic voices, if the DSP doesn't declare "[nvoices:N]" in its options. Values < 2 mean monophonic.
+   * @param libraryPath The path to the Faust standard libraries (the share/faust folder of a Faust installation) */
+  FaustGen(const char* name, const char* inputDSPFile = nullptr, int nVoices = 0, const char* libraryPath = FAUST_SHARE_PATH);
   ~FaustGen();
 
   FaustGen(const FaustGen&) = delete;
   FaustGen& operator=(const FaustGen&) = delete;
-    
-  /** Call this method after constructing the class to inform FaustGen what the maximum I/O count is
-   * @param maxNInputs Specify a number here to tell FaustGen the maximum number of inputs the hosting code can accommodate
-   * @param maxNOutputs Specify a number here to tell FaustGen the maximum number of outputs the hosting code can accommodate */
-  void SetMaxChannelCount(int maxNInputs, int maxNOutputs) override { mMaxNInputs = maxNInputs; mMaxNOutputs = maxNOutputs; }
-  
-  /** Call this method after constructing the class to JIT compile */
+
+  /** Compile the DSP. If no file was given, or it fails to compile, a pass-through/silent DSP that matches the max channel count is created.
+   * Call SetMaxChannelCount() first. */
   void Init() override;
 
-  void LoadFile(const char* path) { mFactory->FreeDSPFactory(); mFactory->LoadFile(path); }
-  
-  /** This method allows SVG files generated by a specific instance of FaustGen can be located. The path to the SVG file for process.svg will be returned, if drawPath has been specified in the constructor.
-   * This method will trigger an assertion if drawPath has not been specified
-   * @param path The absolute path to process.svg for this instance. */
-  void GetDrawPath(WDL_String& path) override;
-
-  /** This is a static method that can be called to compile all .dsp files used to a single .hpp file, using the commandline FAUST compiler
+  /** Load and compile a .dsp file, replacing the current DSP if compilation succeeds
    * @return \c true on success */
-  static bool CompileCPP();
+  bool LoadFile(const char* path);
 
-  //bool CompileObjectFile(const char* fileName);
+  /** Compile Faust source code, replacing the current DSP if compilation succeeds
+   * @return \c true on success */
+  bool SetSourceCode(const char* sourceCode);
 
+  /** Add a path that is searched for imported .lib/.dsp files */
+  void AddLibraryPath(const char* path);
+
+  /** Use the .dsp file and Faust libraries that iplug_add_faust(... BUNDLE) copies into the bundle's resources (FAUST_BUNDLED is defined).
+   * The bundled libraries are searched first. The bundled .dsp file is used if the original one doesn't exist, i.e. on another computer,
+   * so that during development the original file is still used and can be edited. Call this before Init().
+   * @param resourcesPath The bundle's resources folder, from BundleResourcePath() */
+  void SetBundleResourcePath(const char* resourcesPath);
+
+  /** Add a compiler option such as "-vec" (see faust --help) */
+  void AddCompileOption(const char* option);
+
+  /** Watch the .dsp file and recompile it when it changes */
   void SetAutoRecompile(bool enable);
-  
-  void SetCompileFunc(std::function<void()> func) { mOnCompileFunc = func; }
-  
-  void OnTimer(Timer& timer);
-  
-  void ProcessBlock(sample** inputs, sample** outputs, int nFrames) override;
-  
-  void SetErrored(bool errored) { mErrored = errored; }
-  
+
+  /** Set a function that is called on the main thread after a (re)compilation. When it is called after a successful recompilation,
+   * the parameters have already been updated, but the plug-in's UI should be rebuilt e.g. with IGraphicsFaustUI.
+   * After it returns, the host is told to re-read the parameter details (IPluginBase::InformHostOfParameterDetailsChange()),
+   * so any other changes the plug-in makes to its parameters in this function are included */
+  void SetOnCompileFunc(std::function<void(bool success)> func) { mOnCompileFunc = func; }
+
+  /** @return The error message of the last failed compilation, or an empty string */
+  const char* GetErrorMessage() const { return mErrorMessage.c_str(); }
+
+  const char* GetSourceCode() const { return mSourceCode.c_str(); }
+  const char* GetDSPFile() const { return mDSPFile.c_str(); }
+
 private:
-  Factory* mFactory = nullptr;
-  static Timer* sTimer;
-  static int sFaustGenCounter;
-  static bool sAutoRecompile;
-  int mMaxNInputs = -1;
-  int mMaxNOutputs = -1;
-  bool mErrored = false;
-  std::function<void()> mOnCompileFunc = nullptr;
-  
-  WDL_Mutex mMutex;
+  bool Compile(const std::string& sourceCode);
+  void CompileDefault();
+  bool ReadFile(std::string& contents);
+  void OnTimer(Timer& timer);
+  void OnCompiled(bool success);
+
+  std::string mDSPFile;
+  std::string mSourceCode;
+  std::string mErrorMessage;
+  std::vector<std::string> mLibraryPaths;
+  std::vector<std::string> mCompileOptions;
+  int64_t mFileModifiedTime = 0;
+
+  interpreter_dsp_factory* mFactory = nullptr;
+  std::unique_ptr<Timer> mFileWatchTimer;
+  std::function<void(bool success)> mOnCompileFunc;
 };
 
 END_IPLUG_NAMESPACE

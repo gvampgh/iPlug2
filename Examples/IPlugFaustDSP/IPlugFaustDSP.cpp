@@ -1,74 +1,111 @@
 #include "IPlugFaustDSP.h"
 #include "IPlug_include_in_plug_src.h"
 
+#if IPLUG_EDITOR
+#include "IControls.h"
+#include "IGraphicsFaustUI.h"
+#endif
+
 IPlugFaustDSP::IPlugFaustDSP(const InstanceInfo& info)
-: Plugin(info, MakeConfig(kNumParams, 1))
+: iplug::Plugin(info, MakeConfig(kNumParams, 0))
 {
-  InitParamRange(0, kNumParams-1, 1, "Param %i", 0., 0., 1., 0.01, "", IParam::kFlagsNone); // initialize kNumParams generic iplug params
-  
-#if IPLUG_DSP
-  mFaustProcessor.SetMaxChannelCount(MaxNChannels(ERoute::kInput), MaxNChannels(ERoute::kOutput));
-  mFaustProcessor.Init();
-  mFaustProcessor.CompileCPP();
-  mFaustProcessor.SetAutoRecompile(true);
- // mFaustProcessor.CreateIPlugParameters(this, 0, mFaustProcessor.NParams()); // in order to create iplug params, based on faust .dsp params, uncomment this
-#ifndef FAUST_COMPILED
-  mFaustProcessor.SetCompileFunc([&](){
-    OnParamReset(EParamSource::kRecompile);
-  });
+  mFaust.SetMaxChannelCount(MaxNChannels(ERoute::kInput), MaxNChannels(ERoute::kOutput));
+
+#if defined FAUST_BUNDLED && !defined FAUST_COMPILED
+  // Use the .dsp file and the Faust libraries copied into the bundle, when the original .dsp file doesn't exist
+  WDL_String resourcePath;
+  BundleResourcePath(resourcePath, GetBundleID());
+  mFaust.SetBundleResourcePath(resourcePath.Get());
 #endif
-#endif
-  
+
+  mFaust.Init();
+  mFaust.CreateIPlugParameters(this);
+  InitUnusedParams();
+
 #if IPLUG_EDITOR
   mMakeGraphicsFunc = [&]() {
     return MakeGraphics(*this, PLUG_WIDTH, PLUG_HEIGHT, PLUG_FPS, GetScaleForScreen(PLUG_WIDTH, PLUG_HEIGHT));
   };
-  
+
   mLayoutFunc = [&](IGraphics* pGraphics) {
-    IRECT b = pGraphics->GetBounds().GetPadded(-20);
-
-    IRECT knobs = b.GetFromTop(100.);
-    IRECT viz = b.GetReducedFromTop(100);
-    IRECT keyb = viz.ReduceFromBottom(100);
-    pGraphics->AttachCornerResizer(EUIResizerMode::Scale);
-    pGraphics->LoadFont("Roboto-Regular", ROBOTO_FN);
+    pGraphics->AttachCornerResizer(EUIResizerMode::Scale, false);
     pGraphics->AttachPanelBackground(COLOR_GRAY);
+    pGraphics->LoadFont("Roboto-Regular", ROBOTO_FN);
+    pGraphics->EnableTooltips(true);
 
-    for (int i = 0; i < kNumParams; i++) {
-      pGraphics->AttachControl(new IVKnobControl(knobs.GetGridCell(i, 1, kNumParams).GetPadded(-5.f), i));
+    const IRECT bounds = pGraphics->GetBounds().GetPadded(-10.f);
+
+    // Build controls for the Faust DSP's widgets, linked to the parameters created by CreateIPlugParameters()
+    IGraphicsFaustUI faustUI(mFaust, DEFAULT_STYLE.WithDrawShadows(false).WithLabelText(IText(14.f)));
+
+    if (IControl* pFaustControl = faustUI.CreateControl(bounds.GetReducedFromBottom(20.f)))
+      pGraphics->AttachControl(pFaustControl);
+
+    WDL_String status;
+#ifdef FAUST_COMPILED
+    status.Set("Faust DSP: compiled");
+#else
+    if (CStringHasContents(mFaust.GetErrorMessage()))
+    {
+      status.SetFormatted(1024, "Faust error: %s", mFaust.GetErrorMessage());
+      // only show the first line
+      if (char* pNewLine = strchr(status.Get(), '\n'))
+        *pNewLine = '\0';
     }
-    
-    pGraphics->AttachControl(new IVScopeControl<2>(viz, "", DEFAULT_STYLE.WithColor(kBG, COLOR_BLACK).WithColor(kFG, COLOR_GREEN)), kCtrlTagScope);
-    pGraphics->AttachControl(new IVKeyboardControl(keyb));
+    else
+    {
+      WDL_String dspFile(mFaust.GetDSPFile());
+      status.SetFormatted(1024, "Faust DSP: interpreter - edit %s to recompile", dspFile.get_filepart());
+    }
+#endif
+    pGraphics->AttachControl(new ITextControl(bounds.GetFromBottom(20.f), status.Get(), DEFAULT_TEXT.WithAlign(EAlign::Near)), kCtrlTagStatus);
   };
+#endif
+
+#ifndef FAUST_COMPILED
+  // When the .dsp file is edited and saved, it is recompiled. The parameters are updated, the UI needs to be rebuilt
+  mFaust.SetOnCompileFunc([&](bool success) {
+    InitUnusedParams();
+
+#if IPLUG_EDITOR
+    if (IGraphics* pGraphics = GetUI())
+    {
+      pGraphics->RemoveAllControls();
+      mLayoutFunc(pGraphics);
+    }
+#endif
+  });
+
+  mFaust.SetAutoRecompile(true);
 #endif
 }
 
-#if IPLUG_DSP
-
-void IPlugFaustDSP::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
+void IPlugFaustDSP::InitUnusedParams()
 {
-  mFaustProcessor.ProcessBlock(inputs, outputs, nFrames);
-  mScopeSender.ProcessBlock(outputs, nFrames, kCtrlTagScope);
-}
+  for (int i = mFaust.NParams(); i < kNumParams; i++)
+  {
+    WDL_String name;
+    name.SetFormatted(32, "Unused %i", i - mFaust.NParams() + 1);
 
-void IPlugFaustDSP::OnReset()
-{
-  mFaustProcessor.SetSampleRate(GetSampleRate());
-}
-
-void IPlugFaustDSP::ProcessMidiMsg(const IMidiMsg& msg)
-{
-  mFaustProcessor.ProcessMidiMsg(msg);
+    // Re-initializing a parameter isn't thread safe (the host may be using it), so only do it if it changes
+    if (strcmp(GetParam(i)->GetName(), name.Get()) != 0)
+      GetParam(i)->InitDouble(name.Get(), 0., 0., 1., 0.01);
+  }
 }
 
 void IPlugFaustDSP::OnParamChange(int paramIdx)
 {
-  mFaustProcessor.SetParameterValueNormalised(paramIdx, GetParam(paramIdx)->GetNormalized());
+  mFaust.OnParamChange(paramIdx);
 }
 
-void IPlugFaustDSP::OnIdle()
+#if IPLUG_DSP
+void IPlugFaustDSP::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
 {
-  mScopeSender.TransmitData(*this);
+  mFaust.ProcessBlock(inputs, outputs, nFrames);
+}
+
+void IPlugFaustDSP::OnReset()
+{
+  mFaust.SetSampleRate(GetSampleRate());
 }
 #endif

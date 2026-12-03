@@ -36,7 +36,7 @@ void HostPath(WDL_String& path, const char* bundleID)
 {
   @autoreleasepool
   {
-    NSBundle* pBundle = [NSBundle bundleWithIdentifier: [NSString stringWithCString:bundleID encoding:NSUTF8StringEncoding]];
+    NSBundle* pBundle = [NSBundle bundleWithIdentifier: [NSString stringWithUTF8String:bundleID]];
     
     if (pBundle)
     {
@@ -53,7 +53,7 @@ void PluginPath(WDL_String& path, PluginIDType bundleID)
 {
   @autoreleasepool
   {
-    NSBundle* pBundle = [NSBundle bundleWithIdentifier: [NSString stringWithCString:bundleID encoding:NSUTF8StringEncoding]];
+    NSBundle* pBundle = [NSBundle bundleWithIdentifier: [NSString stringWithUTF8String:bundleID]];
     
     if (pBundle)
     {
@@ -72,7 +72,20 @@ void BundleResourcePath(WDL_String& path, PluginIDType bundleID)
 {
   @autoreleasepool
   {
-    NSBundle* pBundle = [NSBundle bundleWithIdentifier:[NSString stringWithCString:bundleID encoding:NSUTF8StringEncoding]];
+    NSBundle* pBundle = nil;
+
+    if (IsAUv3AppExtensionBundleID(bundleID))
+    {
+      // For AUv3: use Framework bundle (appex can't access container app's resources in sandbox)
+      // Derive Framework bundle ID: "xxx.AUv3" -> "xxx.AUv3Framework"
+      NSString* frameworkBundleID = [[NSString stringWithUTF8String:bundleID] stringByAppendingString:@"Framework"];
+      pBundle = [NSBundle bundleWithIdentifier:frameworkBundleID];
+    }
+    else
+    {
+      pBundle = [NSBundle bundleWithIdentifier:[NSString stringWithUTF8String:bundleID]];
+    }
+
     NSString* pResPath = [pBundle resourcePath];
     
     path.Set([pResPath UTF8String]);
@@ -147,27 +160,34 @@ bool GetResourcePathFromBundle(const char* fileName, const char* searchExt, WDL_
     
     bool isCorrectType = !strcasecmp(ext, searchExt);
     
-    bool isAppExtension = IsOOPAuv3AppExtension();
+    bool isAppExtension = IsAUv3AppExtensionBundleID(bundleID);
     
-    NSBundle* pBundle = [NSBundle bundleWithIdentifier:[NSString stringWithCString:bundleID encoding:NSUTF8StringEncoding]];
-    
-    NSString* pFile = [[NSString stringWithCString:fileName encoding:NSUTF8StringEncoding] stringByDeletingPathExtension];
-    NSString* pExt = [NSString stringWithCString:searchExt encoding:NSUTF8StringEncoding];
+    NSBundle* pBundle = nil;
+
+    if (isAppExtension)
+    {
+      // For AUv3: use Framework bundle (appex can't access container app's resources in sandbox)
+      // Derive Framework bundle ID: "xxx.AUv3" -> "xxx.AUv3Framework"
+      NSString* frameworkBundleID = [[NSString stringWithUTF8String:bundleID] stringByAppendingString:@"Framework"];
+      pBundle = [NSBundle bundleWithIdentifier:frameworkBundleID];
+    }
+    else
+    {
+      pBundle = [NSBundle bundleWithIdentifier:[NSString stringWithUTF8String:bundleID]];
+    }
+
+    NSString* pFile = [[NSString stringWithUTF8String:fileName] stringByDeletingPathExtension];
+    NSString* pExt = [NSString stringWithUTF8String:searchExt];
     
     if (isCorrectType && pBundle && pFile)
     {
-      NSString* pBasePath;
-      
-      if(isAppExtension)
-        pBasePath = [[[[pBundle bundlePath] stringByDeletingLastPathComponent] stringByDeletingLastPathComponent] stringByAppendingString:@"/Resources/"];
-      else
-        pBasePath = [[pBundle resourcePath] stringByAppendingString:@"/"];
-      
+      NSString* pBasePath = [[pBundle resourcePath] stringByAppendingString:@"/"];
+
       NSString* pPath = [[[pBasePath stringByAppendingString:pFile] stringByAppendingString: @"."] stringByAppendingString:pExt];
       
       if (pPath && [[NSFileManager defaultManager] fileExistsAtPath : pPath] == YES)
       {
-        fullPath.Set([pPath cStringUsingEncoding:NSUTF8StringEncoding]);
+        fullPath.Set([pPath UTF8String]);
         return true;
       }
     }
@@ -187,23 +207,23 @@ bool GetResourcePathFromSharedLocation(const char* fileName, const char* searchE
 
     bool isCorrectType = !strcasecmp(ext, searchExt);
 
-    NSString* pExt = [NSString stringWithCString:searchExt encoding:NSUTF8StringEncoding];
-    NSString* pFile = [[[NSString stringWithCString:fileName encoding:NSUTF8StringEncoding] lastPathComponent] stringByDeletingPathExtension];
+    NSString* pExt = [NSString stringWithUTF8String:searchExt];
+    NSString* pFile = [[[NSString stringWithUTF8String:fileName] lastPathComponent] stringByDeletingPathExtension];
       
     if (isCorrectType && pFile)
     {
       WDL_String musicPath;
       SharedMusicPath(musicPath);
 
-      if(subfolder)
+      if (subfolder)
       {
-        NSString* pPluginName = [NSString stringWithCString: subfolder encoding:NSUTF8StringEncoding];
-        NSString* pMusicLocation = [NSString stringWithCString: musicPath.Get() encoding:NSUTF8StringEncoding];
-        NSString* pPath = [[[[pMusicLocation stringByAppendingPathComponent:pPluginName] stringByAppendingPathComponent:@"Resources"] stringByAppendingPathComponent: pFile] stringByAppendingPathExtension:pExt];
+        NSString* pPluginName = [NSString stringWithUTF8String:subfolder];
+        NSString* pMusicLocation = [NSString stringWithUTF8String:musicPath.Get()];
+        NSString* pPath = [[[[pMusicLocation stringByAppendingPathComponent: pPluginName] stringByAppendingPathComponent:@"Resources"] stringByAppendingPathComponent: pFile] stringByAppendingPathExtension:pExt];
 
-        if([[NSFileManager defaultManager] fileExistsAtPath : pPath] == YES)
+        if ([[NSFileManager defaultManager] fileExistsAtPath : pPath] == YES)
         {
-          fullPath.Set([pPath cString]);
+          fullPath.Set([pPath UTF8String]);
           return true;
         }
       }
@@ -218,18 +238,16 @@ EResourceLocation LocateResource(const char* name, const char* type, WDL_String&
 {
   if(CStringHasContents(name))
   {
-#ifndef AUv3_API
     // first check this bundle
     if(GetResourcePathFromBundle(name, type, result, bundleID))
       return EResourceLocation::kAbsolutePath;
-#endif
-    
+
     // then check ~/Music/sharedResourcesSubPath, which is a shared folder that can be accessed from app sandbox
     if(GetResourcePathFromSharedLocation(name, type, result, sharedResourcesSubPath))
       return EResourceLocation::kAbsolutePath;
     
     // finally check name, which might be a full path - if the plug-in is trying to load a resource at runtime (e.g. skin-able UI)
-    NSString* pPath = [NSString stringWithCString:name encoding:NSUTF8StringEncoding];
+    NSString* pPath = [NSString stringWithUTF8String:name];
     
     if([[NSFileManager defaultManager] fileExistsAtPath : pPath] == YES)
     {
@@ -258,6 +276,14 @@ bool IsXPCAuHost()
 bool IsOOPAuv3AppExtension()
 {
   return ([[[NSBundle mainBundle] bundleIdentifier] containsString:@"AUv3"]);
+}
+
+bool IsAUv3AppExtensionBundleID(const char* bundleID)
+{
+  if (!bundleID)
+    return false;
+
+  return [[NSString stringWithUTF8String:bundleID] containsString:@".AUv3"];
 }
 
 #elif defined OS_IOS
@@ -321,12 +347,12 @@ bool GetResourcePathFromBundle(const char* fileName, const char* searchExt, WDL_
     NSBundle* pBundle;
     
     if(isAppExtension)
-      pBundle = [NSBundle bundleWithIdentifier:[NSString stringWithCString:bundleID encoding:NSUTF8StringEncoding]];
+      pBundle = [NSBundle bundleWithIdentifier:[NSString stringWithUTF8String:bundleID]];
     else
       pBundle = [NSBundle mainBundle];
 
-    NSString* pFile = [[NSString stringWithCString:fileName encoding:NSUTF8StringEncoding] stringByDeletingPathExtension];
-    NSString* pExt = [NSString stringWithCString:searchExt encoding:NSUTF8StringEncoding];
+    NSString* pFile = [[NSString stringWithUTF8String:fileName] stringByDeletingPathExtension];
+    NSString* pExt = [NSString stringWithUTF8String:searchExt];
     
     if (isCorrectType && pBundle && pFile)
     {
@@ -348,7 +374,7 @@ bool GetResourcePathFromBundle(const char* fileName, const char* searchExt, WDL_
       
       if (pPath && [[NSFileManager defaultManager] fileExistsAtPath : pPath] == YES)
       {
-        fullPath.Set([pPath cStringUsingEncoding:NSUTF8StringEncoding]);
+        fullPath.Set([pPath UTF8String]);
         return true;
       }
     }

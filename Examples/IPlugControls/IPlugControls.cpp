@@ -5,7 +5,7 @@
 #include "IconsFontaudio.h"
 
 IPlugControls::IPlugControls(const InstanceInfo& info)
-: Plugin(info, MakeConfig(kNumParams, kNumPresets))
+: iplug::Plugin(info, MakeConfig(kNumParams, kNumPresets))
 {
   GetParam(kParamGain)->InitDouble("Gain", 100., 0., 100.0, 0.01, "%");
   GetParam(kParamMode)->InitEnum("Mode", 0, 4, "", IParam::kFlagsNone, "", "one", "two", "three", "four");
@@ -164,7 +164,7 @@ IPlugControls::IPlugControls(const InstanceInfo& info)
     
     auto button1action = [pGraphics](IControl* pCaller) {
       SplashClickActionFunc(pCaller);
-      pGraphics->ShowMessageBox("Message Title", "Message", kMB_YESNO, [&](EMsgBoxResult result) {
+      pGraphics->ShowMessageBox("Message", "Title", kMB_YESNO, [&](EMsgBoxResult result) {
                                                       WDL_String str;
                                                       str.SetFormatted(32, "%s pressed", kMessageResultStrs[result]);
                                                       pGraphics->GetControlWithTag(kCtrlTagDialogResult)->As<ITextControl>()->SetStr(str.Get());
@@ -514,7 +514,7 @@ IPlugControls::IPlugControls(const InstanceInfo& info)
     });
     
     pGraphics->AttachControl(new IAboutBoxControl(b,
-            COLOR_BLACK.WithOpacity(0.95),
+            COLOR_BLACK.WithOpacity(0.95f),
             // AttachFunc
             [](IContainerBase* pParent, const IRECT& r) {
               pParent->AddChildControl(new ITextControl(IRECT(), "IPlugControls Example", {DEFAULT_TEXT_SIZE * 5, COLOR_WHITE}));

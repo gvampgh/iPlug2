@@ -42,6 +42,7 @@ public:
   void InformHostOfParamChange(int idx, double normalizedValue) override;
   void EndInformHostOfParamChange(int idx) override;
   void InformHostOfPresetChange() override;
+  void InformHostOfParameterDetailsChange() override;
   void HostSpecificInit() override;
   bool EditorResize(int viewWidth, int viewHeight) override;
 
@@ -94,9 +95,7 @@ protected:
   audioMasterCallback mHostCallback;
 };
 
-#ifndef REAPER_PLUGIN
 IPlugVST2* MakePlug(const InstanceInfo& info);
-#endif
 
 END_IPLUG_NAMESPACE
 

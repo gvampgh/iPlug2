@@ -57,11 +57,11 @@ public:
     const double k = 1.0 / Q;
 //    const double A = std::pow(10., gain / 40.);
 
-    static double minLogHz = std::log10(minHz);
-    static double maxLogHz = std::log10(maxHz);
+    const double minLogHz = std::log10(minHz);
+    const double maxLogHz = std::log10(maxHz);
     static const cdouble _1j = std::sqrt(cdouble(-1, 0));
 
-    const double w = std::pow(10., (x * (maxLogHz - minLogHz)) + minHz);
+    const double w = std::pow(10., (x * (maxLogHz - minLogHz)) + minLogHz);
     const cdouble s = _1j * w;
     cdouble result;
 
@@ -78,7 +78,7 @@ public:
       default: return 0.;
     }
 
-    const double magnitude = 20. * std::log10(std::abs(std::real(result)));
+    const double magnitude = 20. * std::log10(std::abs(result));
 
     //DBGMSG("%f\n", magnitude);
 
@@ -106,15 +106,17 @@ public:
     {
       for (auto s = 0; s < nFrames; s++)
       {
-        const double v0 = (double) inputs[c][s];
+        const double v0 = static_cast<double>(inputs[c][s]);
 
         mV3[c] = v0 - mIc2eq[c];
         mV1[c] = m_a1 * mIc1eq[c] + m_a2*mV3[c];
         mV2[c] = mIc2eq[c] + m_a2 * mIc1eq[c] + m_a3 * mV3[c];
-        mIc1eq[c] = 2. * mV1[c] - mIc1eq[c];
-        mIc2eq[c] = 2. * mV2[c] - mIc2eq[c];
+        mIc1eq[c] = 2.0 * mV1[c] - mIc1eq[c];
+        mIc2eq[c] = 2.0 * mV2[c] - mIc2eq[c];
 
-        outputs[c][s] = (T) m_m0 * v0 + m_m1 * mV1[c] + m_m2 * mV2[c];
+        outputs[c][s] = static_cast<T>(m_m0) * static_cast<T>(v0) + 
+                       static_cast<T>(m_m1) * static_cast<T>(mV1[c]) + 
+                       static_cast<T>(m_m2) * static_cast<T>(mV2[c]);
       }
     }
   }
@@ -229,7 +231,7 @@ private:
       case kHighPassShelf:
       {
         const double A = std::pow(10., mState.gain/40.);
-        const double g = w / std::sqrt(A);
+        const double g = w * std::sqrt(A);
         const double k = 1. / mState.Q;
         m_a1 = 1./(1. + g * (g + k));
         m_a2 = g * m_a1;

@@ -20,18 +20,23 @@
     #elif defined IGRAPHICS_GL3
       #include <OpenGL/gl3.h>
       #define NANOVG_GL3_IMPLEMENTATION
-    #else
-      #error Define either IGRAPHICS_GL2 or IGRAPHICS_GL3 for IGRAPHICS_NANOVG with OS_MAC
+    #elif defined IGRAPHICS_GLES2
+      #include <libGLESv2/angle_gl.h>
+      #define NANOVG_GLES2_IMPLEMENTATION
+    #elif defined IGRAPHICS_GLES3
+      #include <libGLESv2/angle_gl.h>
+      #define NANOVG_GLES3_IMPLEMENTATION
     #endif
   #elif defined OS_IOS
-//    #if defined IGRAPHICS_GLES2
-//      #define NANOVG_GLES2_IMPLEMENTATION
-//    #elif defined IGRAPHICS_GLES3
-//      #define NANOVG_GLES2_IMPLEMENTATION
-//    #else
-//      #error Define either IGRAPHICS_GLES2 or IGRAPHICS_GLES3 when using IGRAPHICS_GL and IGRAPHICS_NANOVG with OS_IOS
-//    #endif
-    #error NOT IMPLEMENTED
+    #if defined IGRAPHICS_GLES2
+      #include <libGLESv2/angle_gl.h>
+      #define NANOVG_GLES2_IMPLEMENTATION
+    #elif defined IGRAPHICS_GLES3
+      #include <libGLESv2/angle_gl.h>
+      #define NANOVG_GLES3_IMPLEMENTATION
+    #else
+      #error Define either IGRAPHICS_GLES2 or IGRAPHICS_GLES3 for IGRAPHICS_NANOVG with OS_IOS
+    #endif
   #elif defined OS_WIN
     #pragma comment(lib, "opengl32.lib")
     #if defined IGRAPHICS_GL2
@@ -42,7 +47,13 @@
       #error Define either IGRAPHICS_GL2 or IGRAPHICS_GL3 when using IGRAPHICS_GL and IGRAPHICS_NANOVG with OS_WIN
     #endif
   #elif defined OS_LINUX
-    #error NOT IMPLEMENTED
+    #if defined IGRAPHICS_GL2
+      #define NANOVG_GL2_IMPLEMENTATION
+    #elif defined IGRAPHICS_GL3
+      #define NANOVG_GL3_IMPLEMENTATION
+    #else
+      #error "Define either IGRAPHICS_GL2 or IGRAPHICS_GL3 when using IGRAPHICS_NANOVG with OS_LINUX"
+    #endif
   #elif defined OS_WEB
     #if defined IGRAPHICS_GLES2
       #define NANOVG_GLES2_IMPLEMENTATION
@@ -308,12 +319,23 @@ IBitmap IGraphicsNanoVG::LoadBitmap(const char* name, int nStates, bool framesAr
   return IBitmap(pAPIBitmap, nStates, framesAreHorizontal, name);
 }
 
+void IGraphicsNanoVG::ReleaseBitmap(const IBitmap& bitmap)
+{
+  if (!bitmap.IsValid())
+    return;
+
+  ScopedGLContext scopedGLCtx {this};
+  StaticStorage<APIBitmap>::Accessor storage(mBitmapCache);
+  storage.Remove(bitmap.GetAPIBitmap());
+}
+
 APIBitmap* IGraphicsNanoVG::LoadAPIBitmap(const char* fileNameOrResID, int scale, EResourceLocation location, const char* ext)
 {
   int idx = 0;
   int nvgImageFlags = 0;
   
-#ifdef OS_IOS
+  // Preloaded textures are only supported with Metal, not ANGLE/GLES
+#if defined OS_IOS && defined IGRAPHICS_METAL
   if (location == EResourceLocation::kPreloadedTexture)
   {
     idx = mnvgCreateImageFromHandle(mVG, gTextureMap[fileNameOrResID], nvgImageFlags);
@@ -331,18 +353,16 @@ APIBitmap* IGraphicsNanoVG::LoadAPIBitmap(const char* fileNameOrResID, int scale
 
     if (pResData)
     {
-      ActivateGLContext(); // no-op on non WIN/GL
+      ScopedGLContext scopedGLCtx {this};
       idx = nvgCreateImageMem(mVG, nvgImageFlags, (unsigned char*) pResData, size);
-      DeactivateGLContext(); // no-op on non WIN/GL
     }
   }
   else
 #endif
   if (location == EResourceLocation::kAbsolutePath)
   {
-    ActivateGLContext(); // no-op on non WIN/GL
+    ScopedGLContext scopedGLCtx {this};
     idx = nvgCreateImage(mVG, fileNameOrResID, nvgImageFlags);
-    DeactivateGLContext(); // no-op on non WIN/GL
   }
 
   return new Bitmap(mVG, fileNameOrResID, scale, idx, location == EResourceLocation::kPreloadedTexture);
@@ -358,10 +378,11 @@ APIBitmap* IGraphicsNanoVG::LoadAPIBitmap(const char* name, const void* pData, i
     int idx = 0;
     int nvgImageFlags = 0;
 
-    ActivateGLContext();
-    idx = idx = nvgCreateImageMem(mVG, nvgImageFlags, (unsigned char*)pData, dataSize);
-    DeactivateGLContext();
-
+    {
+      ScopedGLContext scopedGLCtx {this};
+      idx = nvgCreateImageMem(mVG, nvgImageFlags, (unsigned char*)pData, dataSize);
+    }
+    
     pBitmap = new Bitmap(mVG, name, scale, idx, false);
 
     storage.Add(pBitmap, name, scale);
@@ -480,15 +501,30 @@ void IGraphicsNanoVG::OnViewDestroyed()
 
 void IGraphicsNanoVG::DrawResize()
 {
+  ScopedGLContext scopedGLCtx {this};
+
   if (mMainFrameBuffer != nullptr)
+  {
     nvgDeleteFramebuffer(mMainFrameBuffer);
+    mMainFrameBuffer = nullptr;
+  }
   
   if (mVG)
   {
-    mMainFrameBuffer = nvgCreateFramebuffer(mVG, WindowWidth() * GetScreenScale(), WindowHeight() * GetScreenScale(), 0);
+#if defined OS_LINUX && defined IGRAPHICS_GL
+    // Flush and sync all pending GL commands, and drain any accumulated GL
+    // errors, before creating the FBO. On llvmpipe/Xwayland, NanoVG shader
+    // setup and font loading leave stale GL error state that causes
+    // glCheckFramebufferStatus to fail unless cleared first.
+    glFinish();
+    while (glGetError() != GL_NO_ERROR) {}
+#endif
+    int w = (int)(WindowWidth() * GetScreenScale());
+    int h = (int)(WindowHeight() * GetScreenScale());
+    mMainFrameBuffer = nvgCreateFramebuffer(mVG, w, h, 0);
   
     if (mMainFrameBuffer == nullptr)
-      DBGMSG("Could not init FBO.\n");
+      DBGMSG("Could not init FBO (w=%d h=%d).\n", w, h);
   }
 }
 
@@ -501,7 +537,7 @@ void IGraphicsNanoVG::BeginFrame()
     glViewport(0, 0, WindowWidth() * GetScreenScale(), WindowHeight() * GetScreenScale());
     glClearColor(0.f, 0.f, 0.f, 0.f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
-  #if defined OS_MAC
+  #if defined OS_MAC || defined OS_IOS
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &mInitialFBO); // stash apple fbo
   #endif
 #endif
@@ -513,6 +549,17 @@ void IGraphicsNanoVG::BeginFrame()
 void IGraphicsNanoVG::EndFrame()
 {
   nvgEndFrame(mVG); // end main frame buffer update
+
+  // When the FBO is unavailable (e.g. llvmpipe/Xwayland software renderer),
+  // BeginFrame rendered directly to the window framebuffer, so no compositing
+  // pass is needed.  Skip the second nvgBeginFrame/EndFrame entirely.
+  if (mMainFrameBuffer == nullptr)
+  {
+    mInDraw = false;
+    ClearFBOStack();
+    return;
+  }
+
   nvgBindFramebuffer(nullptr);
   nvgBeginFrame(mVG, WindowWidth(), WindowHeight(), GetScreenScale());
   
@@ -527,7 +574,7 @@ void IGraphicsNanoVG::EndFrame()
   nvgFill(mVG);
   nvgRestore(mVG);
   
-#if defined OS_MAC && defined IGRAPHICS_GL
+#if (defined OS_MAC || defined OS_IOS) && defined IGRAPHICS_GL
   glBindFramebuffer(GL_FRAMEBUFFER, mInitialFBO); // restore apple fbo
 #endif
 
@@ -911,4 +958,82 @@ void IGraphicsNanoVG::DrawFastDropShadow(const IRECT& innerBounds, const IRECT& 
   nvgGlobalCompositeOperation(mVG, NVG_SOURCE_OVER);
   nvgFill(mVG);
   nvgBeginPath(mVG);
+}
+
+void IGraphicsNanoVG::DrawMultiLineText(const IText& text, const char* str, const IRECT& bounds, const IBlend* pBlend)
+{
+  nvgSave(mVG);
+  nvgFontSize(mVG, text.mSize);
+  nvgFontFace(mVG, text.mFont);
+ 
+  float x = 0.0, y = 0.0;
+  const float width = bounds.W();
+  int align = 0;
+  float yOffsetScale = 0.0;
+  
+  switch (text.mAlign)
+  {
+    case EAlign::Near:     align = NVG_ALIGN_LEFT;     x = bounds.L;        break;
+    case EAlign::Center:   align = NVG_ALIGN_CENTER;   x = bounds.MW();     break;
+    case EAlign::Far:      align = NVG_ALIGN_RIGHT;    x = bounds.R;        break;
+  }
+    
+  switch (text.mVAlign)
+  {
+    case EVAlign::Top:
+    {
+      align |= NVG_ALIGN_TOP;
+      y = bounds.T;
+      yOffsetScale = 0.0;
+      break;
+    }
+    case EVAlign::Middle:
+    {
+      align |= NVG_ALIGN_MIDDLE;
+      y = bounds.MH();
+      yOffsetScale = 0.5;
+      break;
+    }
+    case EVAlign::Bottom:
+    {
+      align |= NVG_ALIGN_BOTTOM;
+      y = bounds.B;
+      yOffsetScale = 1.0;
+      break;
+    }
+  }
+  
+  nvgTextAlign(mVG, align);
+  
+  NVGtextRow rows[3];
+  const char* start;
+  const char* end;
+  int nRows = 0;
+  int lines = 0;
+  float lineHeight;
+  nvgTextMetrics(mVG, NULL, NULL, &lineHeight);
+  nvgFillColor(mVG, NanoVGColor(text.mFGColor, pBlend));
+
+  for (auto run : {0, 1})
+  {
+    start = str;
+    end = str + strlen(str);
+    while ((nRows = nvgTextBreakLines(mVG, start, end, width, rows, 3))) {
+      for (int i = 0; i < nRows; i++) {
+        if (run == 0)
+        {
+          lines++;
+        }
+        else
+        {
+          NVGtextRow* row = &rows[i];
+          nvgText(mVG, x, y - ((lines*lineHeight)*yOffsetScale), row->start, row->end);
+          y += lineHeight;
+        }
+      }
+      start = rows[nRows-1].next;
+    }
+  }
+  
+  nvgRestore(mVG);
 }

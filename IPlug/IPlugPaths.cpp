@@ -19,6 +19,11 @@
 
 #if defined OS_WEB
 #include <emscripten/val.h>
+#elif defined OS_LINUX
+#include <cerrno>
+#include <unistd.h>
+#include <climits>
+#include <dlfcn.h>
 #elif defined OS_WIN
 #include <windows.h>
 #include <Shlobj.h>
@@ -29,33 +34,6 @@ BEGIN_IPLUG_NAMESPACE
 
 #if defined OS_WIN
 #pragma mark - OS_WIN
-
-// Unicode helpers
-void UTF8ToUTF16(wchar_t* utf16Str, const char* utf8Str, int maxLen)
-{
-  int requiredSize = MultiByteToWideChar(CP_UTF8, 0, utf8Str, -1, NULL, 0);
-
-  if (requiredSize > 0 && requiredSize <= maxLen)
-  {
-    MultiByteToWideChar(CP_UTF8, 0, utf8Str, -1, utf16Str, requiredSize);
-    return;
-  }
-
-  utf16Str[0] = 0;
-}
-
-void UTF16ToUTF8(WDL_String& utf8Str, const wchar_t* utf16Str)
-{
-  int requiredSize = WideCharToMultiByte(CP_UTF8, 0, utf16Str, -1, NULL, 0, NULL, NULL);
-
-  if (requiredSize > 0 && utf8Str.SetLen(requiredSize))
-  {
-    WideCharToMultiByte(CP_UTF8, 0, utf16Str, -1, utf8Str.Get(), requiredSize, NULL, NULL);
-    return;
-  }
-
-  utf8Str.Set("");
-}
 
  // Helper for getting a known folder in UTF8
 void GetKnownFolder(WDL_String &path, int identifier, int flags = 0)
@@ -68,22 +46,25 @@ void GetKnownFolder(WDL_String &path, int identifier, int flags = 0)
 
 static void GetModulePath(HMODULE hModule, WDL_String& path)
 {
+  wchar_t pathCStrW[MAX_WIN32_PATH_LEN] = {'\0'};
+
   path.Set("");
-  char pathCStr[MAX_WIN32_PATH_LEN];
-  pathCStr[0] = '\0';
-  if (GetModuleFileName(hModule, pathCStr, MAX_WIN32_PATH_LEN))
+
+  if (GetModuleFileNameW(hModule, pathCStrW, MAX_WIN32_PATH_LEN))
   {
+    UTF16AsUTF8 pathTemp(pathCStrW);
+
     int s = -1;
-    for (int i = 0; i < strlen(pathCStr); ++i)
+    for (int i = 0; i < strlen(pathTemp.Get()); ++i)
     {
-      if (pathCStr[i] == '\\')
+      if (pathTemp.Get()[i] == '\\')
       {
         s = i;
       }
     }
-    if (s >= 0 && s + 1 < strlen(pathCStr))
+    if (s >= 0 && s + 1 < strlen(pathTemp.Get()))
     {
-      path.Set(pathCStr, s + 1);
+      path.Set(pathTemp.Get(), s + 1);
     }
   }
 }
@@ -105,7 +86,7 @@ void BundleResourcePath(WDL_String& path, HMODULE pExtra)
 #ifdef ARCH_64BIT
   path.SetLen(path.GetLength() - strlen("x86_64-win/"));
 #else
-  path.SetLen(path.GetLength() - strlen("x86-win/"));
+  path.SetLen(path.GetLength() - strlen("arm64ec-win/"));
 #endif
   path.Append("Resources\\");
 #endif
@@ -149,20 +130,40 @@ void WebViewCachePath(WDL_String& path)
   path.Append("\\iPlug2\\WebViewCache"); // tmp
 }
 
-static BOOL EnumResNameProc(HANDLE module, LPCTSTR type, LPTSTR name, LONG_PTR param)
+struct WinResourceSearch
 {
-  if (IS_INTRESOURCE(name)) return true; // integer resources not wanted
-  else {
-    WDL_String* search = (WDL_String*)param;
-    if (search != 0 && name != 0)
+  WinResourceSearch(const char* name)
+  {
+    UTF16ToUTF8(mName, UTF8AsUTF16(name).ToLowerCase().Get());
+  }
+
+  WDL_String mName;
+  bool mFound = false;
+};
+
+static BOOL CALLBACK EnumResNameProc(HMODULE module, LPCWSTR type, LPWSTR name, LONG_PTR param)
+{
+  if (IS_INTRESOURCE(name))
+    return true; // integer resources not wanted
+  else
+  {
+    WinResourceSearch* search = reinterpret_cast<WinResourceSearch*>(param);
+   
+    if (search != nullptr && name != nullptr)
     {
+      WDL_String searchName(search->mName);
+
       //strip off extra quotes
-      WDL_String strippedName(strlwr(name + 1));
+      WDL_String strippedName((UTF16AsUTF8(name).Get() + 1));
       strippedName.SetLen(strippedName.GetLength() - 1);
 
-      if (strcmp(strlwr(search->Get()), strippedName.Get()) == 0) // if we are looking for a resource with this name
+      // convert the stripped name to lower case (the search is already lower case)
+      UTF16ToUTF8(strippedName, UTF8AsUTF16(strippedName).ToLowerCase().Get());
+
+      if (strcmp(searchName.Get(), strippedName.Get()) == 0) // if we are looking for a resource with this name
       {
-        search->SetFormatted(strippedName.GetLength() + 7, "found: %s", strippedName.Get());
+        UTF16ToUTF8(search->mName, name);
+        search->mFound = true;
         return false;
       }
     }
@@ -171,25 +172,30 @@ static BOOL EnumResNameProc(HANDLE module, LPCTSTR type, LPTSTR name, LONG_PTR p
   return true; // keep enumerating
 }
 
+static UTF8AsUTF16 TypeToUpper(const char* type)
+{
+  return UTF8AsUTF16(type).ToUpperCase();
+}
+
 EResourceLocation LocateResource(const char* name, const char* type, WDL_String& result, const char*, void* pHInstance, const char*)
 {
   if (CStringHasContents(name))
   {
-    WDL_String search(name);
-    WDL_String typeUpper(type);
+    WinResourceSearch search(name);
+    auto typeUpper = TypeToUpper(type);
 
     HMODULE hInstance = static_cast<HMODULE>(pHInstance);
 
-    EnumResourceNames(hInstance, _strupr(typeUpper.Get()), (ENUMRESNAMEPROC)EnumResNameProc, (LONG_PTR)&search);
+    EnumResourceNamesW(hInstance, typeUpper.Get(), EnumResNameProc, (LONG_PTR) &search);
 
-    if (strstr(search.Get(), "found: ") != 0)
+    if (search.mFound)
     {
-      result.SetFormatted(MAX_PATH, "\"%s\"", search.Get() + 7, search.GetLength() - 7); // 7 = strlen("found: ")
+      result.Set(search.mName.Get());
       return EResourceLocation::kWinBinary;
     }
     else
     {
-      if (PathFileExists(name))
+      if (PathFileExistsW(UTF8AsUTF16(name).Get()))
       {
         result.Set(name);
         return EResourceLocation::kAbsolutePath;
@@ -201,11 +207,11 @@ EResourceLocation LocateResource(const char* name, const char* type, WDL_String&
 
 const void* LoadWinResource(const char* resid, const char* type, int& sizeInBytes, void* pHInstance)
 {
-  WDL_String typeUpper(type);
+  auto typeUpper = TypeToUpper(type);
 
   HMODULE hInstance = static_cast<HMODULE>(pHInstance);
 
-  HRSRC hResource = FindResource(hInstance, resid, _strupr(typeUpper.Get()));
+  HRSRC hResource = FindResourceW(hInstance, UTF8AsUTF16(resid).Get(), typeUpper.Get());
 
   if (!hResource)
     return NULL;
@@ -229,6 +235,152 @@ const void* LoadWinResource(const char* resid, const char* type, int& sizeInByte
     sizeInBytes = size;
     return pResourceData;
   }
+}
+
+#elif defined OS_LINUX
+#pragma mark - OS_LINUX
+
+#include <cstdlib>
+#include <sys/stat.h>
+
+void AppSupportPath(WDL_String& path, bool isSystem)
+{
+  if (isSystem)
+  {
+    path.Set("/etc");
+  }
+  else
+  {
+    const char* xdgConfig = getenv("XDG_CONFIG_HOME");
+    if (IsSafeAbsoluteDir(xdgConfig))
+      path.Set(xdgConfig);
+    else
+    {
+      const char* home = getenv("HOME");
+      if (!IsSafeAbsoluteDir(home)) return;
+      path.SetFormatted(PATH_MAX, "%s/.config", home);
+    }
+  }
+}
+
+void DesktopPath(WDL_String& path)
+{
+  const char* home = getenv("HOME");
+  if (!IsSafeAbsoluteDir(home)) return;
+  path.SetFormatted(PATH_MAX, "%s/Desktop", home);
+}
+
+void VST3PresetsPath(WDL_String& path, const char* mfrName, const char* pluginName, bool isSystem)
+{
+  if (isSystem)
+    path.SetFormatted(PATH_MAX, "/usr/share/vst3/presets/%s/%s", mfrName, pluginName);
+  else
+  {
+    const char* home = getenv("HOME");
+    if (!IsSafeAbsoluteDir(home)) return;
+    path.SetFormatted(PATH_MAX, "%s/.vst3/presets/%s/%s", home, mfrName, pluginName);
+  }
+}
+
+// dladdr only needs an address inside this shared object to resolve the module
+// path; a dedicated file-scope anchor is more robust than &LocateResource, which
+// the compiler may inline or clone, moving the address out of this TU.
+static void IPlugPathsDladdrAnchor() {}
+
+EResourceLocation LocateResource(const char* name, const char* type, WDL_String& result,
+                                  const char*, void*, const char* sharedResourcesSubPath)
+{
+  if (!name || !name[0])
+    return EResourceLocation::kNotFound;
+
+  // If it's already an absolute path that exists, use it directly
+  struct stat st;
+  if (name[0] == '/' && stat(name, &st) == 0)
+  {
+    result.Set(name);
+    return EResourceLocation::kAbsolutePath;
+  }
+
+  const char* fileNameOnly = strrchr(name, '/');
+  fileNameOnly = fileNameOnly ? fileNameOnly + 1 : name;
+
+  // Reject traversal: fileNameOnly is composed into trusted base dirs below, so a
+  // "." or ".." basename would escape the resource directory.
+  if (!strcmp(fileNameOnly, ".") || !strcmp(fileNameOnly, ".."))
+    return EResourceLocation::kNotFound;
+
+  WDL_String candidate;
+
+  // Compose <fmt> with the given args, stat it, and on success store it in result.
+  // Note: routing through this lambda drops SetFormatted's printf format-attribute
+  // checking (fmt is no longer a literal at the call). Every call site below passes
+  // a string literal with only const char* args, so this is safe.
+  auto tryPath = [&](const char* fmt, auto... args) -> bool {
+    candidate.SetFormatted(PATH_MAX, fmt, args...);
+    if (stat(candidate.Get(), &st) == 0)
+    {
+      result.Set(candidate.Get());
+      return true;
+    }
+    return false;
+  };
+
+  // Use dladdr to find the directory of this plugin's own shared library (or executable).
+  // This correctly handles VST3/CLAP plugins loaded into a host — /proc/self/exe would
+  // give the host's path, not the plugin's.
+  Dl_info dlInfo = {};
+  const bool moduleLocated = dladdr((void*)&IPlugPathsDladdrAnchor, &dlInfo) && dlInfo.dli_fname;
+  if (moduleLocated)
+  {
+    WDL_String modulePath;
+    char resolvedPath[PATH_MAX];
+    if (realpath(dlInfo.dli_fname, resolvedPath))
+      modulePath.Set(resolvedPath);
+    else
+    {
+      fprintf(stderr, "Could not resolve resource module path '%s': %s\n",
+              dlInfo.dli_fname, strerror(errno));
+      modulePath.Set(dlInfo.dli_fname);
+    }
+
+    if (tryPath("%s.resources/%s/%s", modulePath.Get(), type, fileNameOnly))
+      return EResourceLocation::kAbsolutePath;
+
+    if (tryPath("%s.resources/%s", modulePath.Get(), fileNameOnly))
+      return EResourceLocation::kAbsolutePath;
+
+#if defined VST3_API || defined VST3C_API || defined VST3P_API
+    WDL_String soDir(modulePath.Get());
+    soDir.remove_filepart(true);
+    if (tryPath("%s../Resources/%s/%s", soDir.Get(), type, fileNameOnly))
+      return EResourceLocation::kAbsolutePath;
+
+    if (tryPath("%s../Resources/%s", soDir.Get(), fileNameOnly))
+      return EResourceLocation::kAbsolutePath;
+#endif
+  }
+
+  // Only use the executable fallback when the module could not be identified.
+  char buf[PATH_MAX];
+  ssize_t len = moduleLocated ? -1 : readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+  if (len > 0)
+  {
+    buf[len] = '\0';
+    if (tryPath("%s.resources/%s/%s", buf, type, fileNameOnly))
+      return EResourceLocation::kAbsolutePath;
+
+    if (tryPath("%s.resources/%s", buf, fileNameOnly))
+      return EResourceLocation::kAbsolutePath;
+  }
+
+  // Try path as-is relative to cwd
+  if (stat(name, &st) == 0)
+  {
+    result.Set(name);
+    return EResourceLocation::kAbsolutePath;
+  }
+
+  return EResourceLocation::kNotFound;
 }
 
 #elif defined OS_WEB
@@ -263,7 +415,7 @@ EResourceLocation LocateResource(const char* name, const char* type, WDL_String&
     
     if(strcmp(type, "png") == 0) { //TODO: lowercase/uppercase png
       plusSlash.SetFormatted(strlen("/resources/img/") + strlen(file) + 1, "/resources/img/%s", file);
-      foundResource = emscripten::val::global("preloadedImages").call<bool>("hasOwnProperty", std::string(plusSlash.Get()));
+      foundResource = emscripten::val::global("Browser")["preloadedImages"].call<bool>("hasOwnProperty", std::string(plusSlash.Get()));
     }
     else if(strcmp(type, "ttf") == 0) { //TODO: lowercase/uppercase ttf
       plusSlash.SetFormatted(strlen("/resources/fonts/") + strlen(file) + 1, "/resources/fonts/%s", file);

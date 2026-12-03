@@ -26,6 +26,11 @@ extern StaticStorage<CoreTextFontDescriptor> sFontDescriptorCache;
 
 @implementation IGRAPHICS_UITABLEVC
 
+- (int) menuIndexFromIndexPath: (NSIndexPath*) indexPath
+{
+  return [self.items[indexPath.row][1] intValue];
+}
+
 - (void) viewDidLoad
 {
   [super viewDidLoad];
@@ -44,7 +49,7 @@ extern StaticStorage<CoreTextFontDescriptor> sFontDescriptorCache;
   {
     IPopupMenu::Item* pMenuItem = mMenu->GetItem(i);
 
-    elementTitle = [[NSMutableString alloc] initWithCString:pMenuItem->GetText() encoding:NSUTF8StringEncoding];
+    elementTitle = [[NSMutableString alloc] initWithUTF8String: pMenuItem->GetText()];
 
     if (mMenu->GetPrefix())
     {
@@ -63,13 +68,13 @@ extern StaticStorage<CoreTextFontDescriptor> sFontDescriptorCache;
       [elementTitle insertString:prefixString atIndex:0];
     }
 
-    [self.items addObject:elementTitle];
+    [self.items addObject: @[elementTitle, [NSNumber numberWithInt:i]]];
   }
   
   [self.view addSubview:self.tableView];
 }
 
-- (id) initWithIPopupMenuAndIGraphics:(IPopupMenu*) pMenu :(IGraphicsIOS*) pGraphics
+- (id) initWithIPopupMenuAndIGraphics: (IPopupMenu*) pMenu : (IGraphicsIOS*) pGraphics
 {
   self = [super init];
   
@@ -79,17 +84,17 @@ extern StaticStorage<CoreTextFontDescriptor> sFontDescriptorCache;
   return self;
 }
 
-- (NSInteger) tableView:(UITableView*) tableView numberOfRowsInSection:(NSInteger) section
+- (NSInteger) tableView: (UITableView*) tableView numberOfRowsInSection : (NSInteger) section
 {
   return self.items.count;
 }
 
-- (NSInteger) numberOfSectionsInTableView:(UITableView*) tableView
+- (NSInteger) numberOfSectionsInTableView: (UITableView*) tableView
 {
   return 1;
 }
 
-- (UITableViewCell*) tableView:(UITableView*) tableView cellForRowAtIndexPath:(NSIndexPath*) indexPath
+- (UITableViewCell*) tableView: (UITableView*) tableView cellForRowAtIndexPath: (NSIndexPath*) indexPath
 {
   static NSString *identifer = @"cell";
   UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:identifer];
@@ -98,12 +103,10 @@ extern StaticStorage<CoreTextFontDescriptor> sFontDescriptorCache;
   {
     cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:identifer];
   }
+    
+  cell.textLabel.text = [NSString stringWithFormat:@"%@", self.items[indexPath.row][0]];
   
-  int cellIndex = static_cast<int>(indexPath.row);
-  
-  cell.textLabel.text = [NSString stringWithFormat:@"%@", self.items[indexPath.row]];
-  
-  IPopupMenu::Item* pItem = mMenu->GetItem(cellIndex);
+  IPopupMenu::Item* pItem = mMenu->GetItem([self menuIndexFromIndexPath:indexPath]);
   
   if (pItem->GetChecked())
     cell.accessoryType = UITableViewCellAccessoryCheckmark;
@@ -115,11 +118,10 @@ extern StaticStorage<CoreTextFontDescriptor> sFontDescriptorCache;
   return cell;
 }
 
-- (CGFloat) tableView:(UITableView*) tableView heightForRowAtIndexPath:(NSIndexPath*) indexPath
+- (CGFloat) tableView:(UITableView*) tableView heightForRowAtIndexPath: (NSIndexPath*) indexPath
 {
-  int cellIndex = static_cast<int>(indexPath.row);
-
-  IPopupMenu::Item* pItem = mMenu->GetItem(cellIndex);
+  
+  IPopupMenu::Item* pItem = mMenu->GetItem([self menuIndexFromIndexPath:indexPath]);
 
   if (pItem->GetIsSeparator())
     return 0.5;
@@ -127,11 +129,9 @@ extern StaticStorage<CoreTextFontDescriptor> sFontDescriptorCache;
     return self.tableView.rowHeight;
 }
 
-- (CGFloat)tableView:(UITableView *)tableView estimatedHeightForRowAtIndexPath:(NSIndexPath *)indexPath
+- (CGFloat) tableView:(UITableView *)tableView estimatedHeightForRowAtIndexPath:(NSIndexPath *)indexPath
 {
-  int cellIndex = static_cast<int>(indexPath.row);
-
-  IPopupMenu::Item* pItem = mMenu->GetItem(cellIndex);
+  IPopupMenu::Item* pItem = mMenu->GetItem([self menuIndexFromIndexPath:indexPath]);
 
   if (pItem->GetIsSeparator())
     return 0.5;
@@ -141,9 +141,9 @@ extern StaticStorage<CoreTextFontDescriptor> sFontDescriptorCache;
 
 - (void) tableView:(UITableView*) tableView didSelectRowAtIndexPath:(NSIndexPath*) indexPath
 {
-  int cellIndex = static_cast<int>(indexPath.row);
+  int menuIdx = [self menuIndexFromIndexPath:indexPath];
 
-  IPopupMenu::Item* pItem = mMenu->GetItem(cellIndex);
+  IPopupMenu::Item* pItem = mMenu->GetItem(menuIdx);
   IPopupMenu* pSubMenu = pItem->GetSubmenu();
   
   if (pSubMenu)
@@ -159,7 +159,7 @@ extern StaticStorage<CoreTextFontDescriptor> sFontDescriptorCache;
   {
     [self dismissViewControllerAnimated:YES completion:nil];
 
-    mMenu->SetChosenItemIdx(cellIndex);
+    mMenu->SetChosenItemIdx(menuIdx);
     
     if (mMenu->GetFunction())
       mMenu->ExecFunction();
@@ -172,7 +172,10 @@ extern StaticStorage<CoreTextFontDescriptor> sFontDescriptorCache;
 {
   if (self.presentingViewController && self.tableView != nil)
   {
-    return [self.tableView sizeThatFits:self.presentingViewController.view.bounds.size];
+    CGSize tempSize = self.presentingViewController.view.bounds.size;
+    tempSize.width = 300;
+    CGSize size = [self.tableView sizeThatFits:tempSize];
+    return size;
   } else {
     return [super preferredContentSize];
   }
@@ -183,7 +186,68 @@ extern StaticStorage<CoreTextFontDescriptor> sFontDescriptorCache;
   super.preferredContentSize = preferredContentSize;
 }
 
+- (void) tableView: (UITableView *) tableView commitEditingStyle: (UITableViewCellEditingStyle) editingStyle forRowAtIndexPath: (NSIndexPath*) indexPath
+{
+  if (editingStyle == UITableViewCellEditingStyleDelete)
+  {
+    mGraphics->DeleteFromPopupMenu(mMenu, [self menuIndexFromIndexPath:indexPath]);
+    [self.items removeObjectAtIndex:indexPath.row];
+    [tableView deleteRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationAutomatic];
+  }
+}
+
+- (BOOL) tableView: (UITableView *) tableView canEditRowAtIndexPath: (NSIndexPath*) indexPath
+{
+  return mMenu->GetItem([self menuIndexFromIndexPath:indexPath])->GetIsDeletable();
+}
+
 @end
+
+#ifdef IGRAPHICS_ACCESSKIT
+IGraphicsAccessibilityIOS::IGraphicsAccessibilityIOS(IGraphics& graphics, UIView* pView)
+: IGraphicsAccessibility(graphics)
+{
+  mAdapter = accesskit_ios_adapter_new((__bridge void*) pView, ActivationHandler, this, ActionHandler, this, DeactivationHandler, this);
+}
+
+IGraphicsAccessibilityIOS::~IGraphicsAccessibilityIOS()
+{
+  accesskit_ios_adapter_free(mAdapter);
+}
+
+void IGraphicsAccessibilityIOS::DeactivationHandler(void* pUserData)
+{
+  // The adapter has dropped its tree, so it needs all of it again if assistive technology is turned back on
+  static_cast<IGraphicsAccessibilityIOS*>(pUserData)->SetInactive();
+}
+
+void IGraphicsAccessibilityIOS::UpdateIfActive(accesskit_tree_update_factory factory, void* pUserData)
+{
+  if (accesskit_ios_queued_events* pEvents = accesskit_ios_adapter_update_if_active(mAdapter, factory, pUserData))
+    accesskit_ios_queued_events_raise(pEvents);
+}
+
+void IGraphicsAccessibilityIOS::ViewDidAppear()
+{
+  if (accesskit_ios_queued_events* pEvents = accesskit_ios_adapter_view_did_appear(mAdapter))
+    accesskit_ios_queued_events_raise(pEvents);
+}
+
+bool IGraphicsAccessibilityIOS::IsAccessibilityElement()
+{
+  return accesskit_ios_adapter_is_accessibility_element(mAdapter);
+}
+
+NSArray* IGraphicsAccessibilityIOS::GetElements()
+{
+  return (__bridge NSArray*) accesskit_ios_adapter_accessibility_elements(mAdapter);
+}
+
+id IGraphicsAccessibilityIOS::HitTest(CGPoint point)
+{
+  return (__bridge id) accesskit_ios_adapter_hit_test(mAdapter, point.x, point.y);
+}
+#endif
 
 @implementation IGRAPHICS_VIEW
 
@@ -194,16 +258,79 @@ extern StaticStorage<CoreTextFontDescriptor> sFontDescriptorCache;
   mGraphics = pGraphics;
   CGRect r = CGRectMake(0.f, 0.f, (float) pGraphics->WindowWidth(), (float) pGraphics->WindowHeight());
   self = [super initWithFrame:r];
+
+  #if TARGET_OS_VISION
+    CGFloat scale = 2.0;
+  #else
+    CGFloat scale = [UIScreen mainScreen].scale;
+  #endif
     
-#ifdef IGRAPHICS_METAL
-  mMTLLayer = [[CAMetalLayer alloc] init];
-  mMTLLayer.device = MTLCreateSystemDefaultDevice();
-  mMTLLayer.framebufferOnly = YES;
-  mMTLLayer.frame = self.layer.frame;
-  mMTLLayer.opaque = YES;
-  mMTLLayer.contentsScale = [UIScreen mainScreen].scale;
+  self.layer.frame = self.frame;
+  self.layer.opaque = YES;
+  self.layer.contentsScale = scale;
+  self.contentScaleFactor = scale;
   
-  [self.layer addSublayer: mMTLLayer];
+  CAMetalLayer* mtlLayer = (CAMetalLayer*) self.layer;
+  mtlLayer.framebufferOnly = YES;
+  mtlLayer.device = MTLCreateSystemDefaultDevice();
+
+#if defined IGRAPHICS_GL
+  EGLDisplay display = eglGetPlatformDisplay(EGLenum(EGL_PLATFORM_ANGLE_ANGLE), 0, 0);
+  
+  if (!display) {
+    DBGMSG("eglGetPlatformDisplay() returned error %i", eglGetError());
+  }
+  
+  if (eglInitialize(display, nil, nil) == 0) {
+    DBGMSG("eglInitialize() returned error %i", eglGetError());
+  }
+  
+  const EGLint configAttribs[9] = {
+    EGL_BLUE_SIZE, 8,
+    EGL_GREEN_SIZE, 8,
+    EGL_RED_SIZE, 8,
+    EGL_DEPTH_SIZE, 24,
+    EGL_NONE};
+  EGLint numConfigs = 0;
+  EGLConfig configs[1];
+  
+  if (eglChooseConfig(display, configAttribs, configs, 1, &numConfigs) == 0) {
+    DBGMSG("eglChooseConfig() returned error %i", eglGetError());
+  }
+  
+  if (!configs[0]) {
+    DBGMSG("Empty config returned in eglChooseConfig()");
+  }
+  
+#if defined IGRAPHICS_GLES2
+  const EGLint contextAttribs [5] = {
+    EGL_CONTEXT_MAJOR_VERSION, 2,
+    EGL_CONTEXT_MINOR_VERSION, 0,
+    EGL_NONE,
+  };
+#elif defined IGRAPHICS_GLES3
+  const EGLint contextAttribs [5] = {
+    EGL_CONTEXT_MAJOR_VERSION, 3,
+    EGL_CONTEXT_MINOR_VERSION, 0,
+    EGL_NONE,
+  };
+#endif
+  
+  EGLContext context = eglCreateContext(display, configs[0], nullptr, contextAttribs);
+  
+  if (!context) {
+    DBGMSG("eglCreateContext() returned error %d", eglGetError());
+  }
+  
+  EGLSurface surface = eglCreateWindowSurface(display, configs[0], (__bridge EGLNativeWindowType) [self layer], nullptr);
+  
+  if (!surface) {
+    DBGMSG("eglCreateWindowSurface() returned error %d", eglGetError());
+  }
+
+  mEGLSurface = surface;
+  mEGLDisplay = display;
+  mEGLContext = context;
 #endif
 
   self.multipleTouchEnabled = NO;
@@ -212,6 +339,10 @@ extern StaticStorage<CoreTextFontDescriptor> sFontDescriptorCache;
   [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(applicationWillEnterForegroundNotification:) name:UIApplicationWillEnterForegroundNotification object:nil];
   mColorPickerHandlerFunc = nullptr;
   
+  UIHoverGestureRecognizer* hoverGestureRecognizer =
+      [[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(onHoverGesture:)];
+  [self addGestureRecognizer: hoverGestureRecognizer];
+  
   return self;
 }
 
@@ -219,27 +350,27 @@ extern StaticStorage<CoreTextFontDescriptor> sFontDescriptorCache;
 {
   [super setFrame:frame];
   
-  // During the first layout pass, we will not be in a view hierarchy, so we guess our scale
+#if TARGET_OS_VISION
+  CGFloat scale = 2.0;
+#else
   CGFloat scale = [UIScreen mainScreen].scale;
-  
-  // If we've moved to a window by the time our frame is being set, we can take its scale as our own
-  if (self.window)
+  if (self.window) {
     scale = self.window.screen.scale;
+  }
+#endif
   
-  #ifdef IGRAPHICS_METAL
   [CATransaction begin];
   [CATransaction setValue:(id)kCFBooleanTrue forKey:kCATransactionDisableActions];
-  CGSize drawableSize = self.bounds.size;
   [self.layer setFrame:frame];
-  mMTLLayer.frame = self.layer.frame;
-
+  
+  // CAMetalLayer is correct for both Metal and GLES - ANGLE uses Metal backend on iOS
+  CAMetalLayer* mtlLayer = (CAMetalLayer*) self.layer;
+  CGSize drawableSize = self.bounds.size;
   drawableSize.width *= scale;
   drawableSize.height *= scale;
-
-  mMTLLayer.drawableSize = drawableSize;
+  mtlLayer.drawableSize = drawableSize;
   
   [CATransaction commit];
-  #endif
 }
 
 - (void) onTouchEvent:(ETouchEvent) eventType withTouches:(NSSet*) touches withEvent:(UIEvent*) event
@@ -313,9 +444,9 @@ extern StaticStorage<CoreTextFontDescriptor> sFontDescriptorCache;
   [self onTouchEvent:ETouchEvent::Cancelled withTouches:touches withEvent:event];
 }
 
-- (CAMetalLayer*) metalLayer
++ (Class) layerClass
 {
-  return mMTLLayer;
+  return CAMetalLayer.class;
 }
 
 - (void) didMoveToSuperview
@@ -334,6 +465,32 @@ extern StaticStorage<CoreTextFontDescriptor> sFontDescriptorCache;
   }
 }
 
+#ifdef IGRAPHICS_ACCESSKIT
+- (void) didMoveToWindow
+{
+  [super didMoveToWindow];
+
+  if (self.window && mAccessibility)
+    mAccessibility->ViewDidAppear();
+}
+
+// UIKit asks the view for its accessibility elements, which are made by the AccessKit adapter from the IGraphics controls
+- (BOOL) isAccessibilityElement
+{
+  return mAccessibility ? mAccessibility->IsAccessibilityElement() : NO;
+}
+
+- (NSArray*) accessibilityElements
+{
+  return mAccessibility ? mAccessibility->GetElements() : nil;
+}
+
+- (id) accessibilityHitTest:(CGPoint) point
+{
+  return mAccessibility ? mAccessibility->HitTest(point) : nil;
+}
+#endif
+
 - (void) drawRect:(CGRect)rect
 {
   IRECTList rects;
@@ -341,12 +498,14 @@ extern StaticStorage<CoreTextFontDescriptor> sFontDescriptorCache;
   if(mGraphics)
   {
     mGraphics->SetPlatformContext(UIGraphicsGetCurrentContext());
-    
+    IGraphics::ScopedGLContext scopedGLContext{mGraphics};
+
     if (mGraphics->IsDirty(rects))
     {
       mGraphics->SetAllControlsClean();
       mGraphics->Draw(rects);
     }
+    [self swapBuffers];
   }
 }
 
@@ -380,10 +539,26 @@ extern StaticStorage<CoreTextFontDescriptor> sFontDescriptorCache;
   self.displayLink = nil;
   mTextField = nil;
   mGraphics = nil;
+#ifdef IGRAPHICS_ACCESSKIT
+  mAccessibility = nullptr;
+#endif
   mMenuTableController = nil;
   mMenuNavigationController = nil;
-  [mMTLLayer removeFromSuperlayer];
-  mMTLLayer = nil;
+
+#if defined IGRAPHICS_GL
+  if (mEGLDisplay != EGL_NO_DISPLAY)
+  {
+    eglMakeCurrent(mEGLDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    if (mEGLSurface != EGL_NO_SURFACE)
+      eglDestroySurface(mEGLDisplay, mEGLSurface);
+    if (mEGLContext != EGL_NO_CONTEXT)
+      eglDestroyContext(mEGLDisplay, mEGLContext);
+    eglTerminate(mEGLDisplay);
+  }
+  mEGLDisplay = EGL_NO_DISPLAY;
+  mEGLSurface = EGL_NO_SURFACE;
+  mEGLContext = EGL_NO_CONTEXT;
+#endif
 }
 
 - (BOOL) textFieldShouldReturn:(UITextField*) textField
@@ -520,31 +695,31 @@ extern StaticStorage<CoreTextFontDescriptor> sFontDescriptorCache;
   mGraphics->ClearInTextEntryControl();
 }
 
-- (void) showMessageBox: (const char*) str : (const char*) caption : (EMsgBoxType) type : (IMsgBoxCompletionHandlerFunc) completionHandler
+- (void) showMessageBox: (const char*) str : (const char*) title : (EMsgBoxType) type : (IMsgBoxCompletionHandlerFunc) completionHandler
 {
   [self endUserInput];
 
-  NSString* titleNString = [NSString stringWithUTF8String:str];
-  NSString* captionNString = [NSString stringWithUTF8String:caption];
+  NSString* message = [NSString stringWithUTF8String:str];
+  NSString* titleNs = [NSString stringWithUTF8String:title];
   
-  UIAlertController* alertController = [UIAlertController alertControllerWithTitle:titleNString message:captionNString preferredStyle:UIAlertControllerStyleAlert];
+  UIAlertController* alertController = [UIAlertController alertControllerWithTitle:titleNs message:message preferredStyle:UIAlertControllerStyleAlert];
   
   void (^handlerBlock)(UIAlertAction*) =
   ^(UIAlertAction* action) {
     
-    if(completionHandler != nullptr)
+    if (completionHandler != nullptr)
     {
       EMsgBoxResult result = EMsgBoxResult::kCANCEL;
       
-      if([action.title isEqualToString:@"OK"])
+      if ([action.title isEqualToString:@"OK"])
         result = EMsgBoxResult::kOK;
-      if([action.title isEqualToString:@"Cancel"])
+      if ([action.title isEqualToString:@"Cancel"])
         result = EMsgBoxResult::kCANCEL;
-      if([action.title isEqualToString:@"Yes"])
+      if ([action.title isEqualToString:@"Yes"])
         result = EMsgBoxResult::kYES;
-      if([action.title isEqualToString:@"No"])
+      if ([action.title isEqualToString:@"No"])
         result = EMsgBoxResult::kNO;
-      if([action.title isEqualToString:@"Retry"])
+      if ([action.title isEqualToString:@"Retry"])
         result = EMsgBoxResult::kRETRY;
       
       completionHandler(result);
@@ -552,13 +727,13 @@ extern StaticStorage<CoreTextFontDescriptor> sFontDescriptorCache;
     
   };
   
-  if(type == kMB_OK || type == kMB_OKCANCEL)
+  if (type == kMB_OK || type == kMB_OKCANCEL)
   {
     UIAlertAction* okAction = [UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:handlerBlock];
     [alertController addAction:okAction];
   }
   
-  if(type == kMB_YESNO || type == kMB_YESNOCANCEL)
+  if (type == kMB_YESNO || type == kMB_YESNOCANCEL)
   {
     UIAlertAction* yesAction = [UIAlertAction actionWithTitle:@"Yes" style:UIAlertActionStyleDefault handler:handlerBlock];
     [alertController addAction:yesAction];
@@ -567,19 +742,21 @@ extern StaticStorage<CoreTextFontDescriptor> sFontDescriptorCache;
     [alertController addAction:noAction];
   }
   
-  if(type == kMB_RETRYCANCEL)
+  if (type == kMB_RETRYCANCEL)
   {
     UIAlertAction* retryAction = [UIAlertAction actionWithTitle:@"Retry" style:UIAlertActionStyleDefault handler:handlerBlock];
     [alertController addAction:retryAction];
   }
   
-  if(type == kMB_OKCANCEL || type == kMB_YESNOCANCEL || type == kMB_RETRYCANCEL)
+  if (type == kMB_OKCANCEL || type == kMB_YESNOCANCEL || type == kMB_RETRYCANCEL)
   {
     UIAlertAction* cancelAction = [UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:handlerBlock];
     [alertController addAction:cancelAction];
   }
   
-  [self.window.rootViewController presentViewController:alertController animated:YES completion:nil];
+  [[NSOperationQueue mainQueue] addOperationWithBlock:^{
+    [self.window.rootViewController presentViewController:alertController animated:YES completion:nil];
+  }];
 }
 
 - (void) promptForFile: (NSString*) fileName : (NSString*) path : (EFileAction) action : (NSArray*) contentTypes : (IFileDialogCompletionHandlerFunc) completionHandler
@@ -812,6 +989,20 @@ extern StaticStorage<CoreTextFontDescriptor> sFontDescriptorCache;
   mGraphics->OnGestureRecognized(info);
 }
 
+- (void) onHoverGesture: (UIHoverGestureRecognizer*) recognizer
+{
+  CGPoint pos = [recognizer locationInView:self];
+
+  IMouseInfo info;
+  
+  auto ds = mGraphics->GetDrawScale();  
+  info.x = pos.x / ds;
+  info.y = pos.y / ds;
+  
+  if (mGraphics)
+    mGraphics->OnMouseOver(info.x, info.y, info.ms);
+}
+
 -(BOOL) gestureRecognizer:(UIGestureRecognizer*) gestureRecognizer shouldReceiveTouch:(UITouch*) touch
 {
   CGPoint pos = [touch locationInView:touch.view];
@@ -918,5 +1109,28 @@ extern StaticStorage<CoreTextFontDescriptor> sFontDescriptorCache;
   y = mPrevY * scale;
 }
 
+- (void) activateGLContext
+{
+#ifdef IGRAPHICS_GL
+  if (mEGLDisplay != EGL_NO_DISPLAY && mEGLContext != EGL_NO_CONTEXT)
+    eglMakeCurrent(mEGLDisplay, mEGLSurface, mEGLSurface, mEGLContext);
+#endif
+}
+
+- (void) deactivateGLContext
+{
+#ifdef IGRAPHICS_GL
+  if (mEGLDisplay != EGL_NO_DISPLAY)
+    eglMakeCurrent(mEGLDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+#endif
+}
+
+- (void) swapBuffers
+{
+#ifdef IGRAPHICS_GL
+  if (mEGLDisplay != EGL_NO_DISPLAY && mEGLSurface != EGL_NO_SURFACE)
+    eglSwapBuffers(mEGLDisplay, mEGLSurface);
+#endif
+}
 @end
 

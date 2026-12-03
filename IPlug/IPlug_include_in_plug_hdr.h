@@ -23,26 +23,8 @@
 
 #define API_EXT2
 #ifdef VST2_API
-#ifdef REAPER_PLUGIN
-  #define LICE_PROVIDED_BY_APP
-//  #define SWELL_PROVIDED_BY_APP
-  #include "IPlugReaperVST2.h"
-  #define PLUGIN_API_BASE IPlugReaperVST2
-
-  #ifdef FillRect
-  #undef FillRect
-  #endif
-  #ifdef DrawText
-  #undef DrawText
-  #endif
-  #ifdef Polygon
-  #undef Polygon
-  #endif
-
-#else
   #include "IPlugVST2.h"
   #define PLUGIN_API_BASE IPlugVST2
-#endif
   #define API_EXT "vst"
 #elif defined AU_API
   #include "IPlugAU.h"
@@ -69,6 +51,12 @@
 #elif defined WEB_API
   #include "IPlugWeb.h"
   #define PLUGIN_API_BASE IPlugWeb
+#elif defined WASM_DSP_API
+  #include "IPlugWasmDSP.h"
+  #define PLUGIN_API_BASE IPlugWasmDSP
+#elif defined WASM_UI_API
+  #include "IPlugWasmUI.h"
+  #define PLUGIN_API_BASE IPlugWasmUI
 #elif defined VST3_API
   #define IPLUG_VST3
   #include "IPlugVST3.h"
@@ -86,6 +74,10 @@
   #include "IPlugVST3_Processor.h"
   #define PLUGIN_API_BASE IPlugVST3Processor
   #define API_EXT "vst3"
+#elif defined CLAP_API
+  #include "IPlugCLAP.h"
+  #define PLUGIN_API_BASE IPlugCLAP
+  #define API_EXT "clap"
 #else
   #error "No API defined!"
 #endif
@@ -97,16 +89,26 @@ END_IPLUG_NAMESPACE
 #ifdef OS_WIN
   #define EXPORT __declspec(dllexport)
   #define BUNDLE_ID ""
+  #define APP_GROUP_ID ""
 #elif defined OS_MAC
   #define BUNDLE_ID BUNDLE_DOMAIN "." BUNDLE_MFR "." API_EXT "." BUNDLE_NAME API_EXT2
+  #if !defined APP_GROUP_ID
+  #define APP_GROUP_ID "group." BUNDLE_DOMAIN "." BUNDLE_MFR "." BUNDLE_NAME
+  #endif
   #define EXPORT __attribute__ ((visibility("default")))
 #elif defined OS_IOS
   #define BUNDLE_ID BUNDLE_DOMAIN "." BUNDLE_MFR "." BUNDLE_NAME API_EXT2
+  #if !defined APP_GROUP_ID
+  #define APP_GROUP_ID "group." BUNDLE_DOMAIN "." BUNDLE_MFR "." BUNDLE_NAME
+  #endif
   #define EXPORT __attribute__ ((visibility("default")))
 #elif defined OS_LINUX
-  //TODO:
+  #define EXPORT __attribute__ ((visibility("default")))
+  #define BUNDLE_ID ""
+  #define APP_GROUP_ID ""
 #elif defined OS_WEB
   #define BUNDLE_ID ""
+  #define APP_GROUP_ID ""
 #else
   #error "No OS defined!"
 #endif
@@ -263,6 +265,22 @@ END_IPLUG_NAMESPACE
   #ifndef VST3_SUBCATEGORY
     #pragma message WARN("VST3_SUBCATEGORY not defined, setting to other")
     #define VST3_SUBCATEGORY "Other"
+  #endif
+#endif
+
+#ifdef ARA_API
+  #ifndef VST3_API
+    #error ARA_API must be defined alongside VST3_API - ARA is an extension of a single component VST3 plug-in, not a standalone format
+  #endif
+
+  #ifndef ARA_FACTORY_ID
+    #pragma message WARN("ARA_FACTORY_ID not defined, using default based on bundle ID")
+    #define ARA_FACTORY_ID BUNDLE_DOMAIN "." BUNDLE_MFR "." BUNDLE_NAME ".arafactory"
+  #endif
+
+  #ifndef ARA_DOC_ARCHIVE_ID
+    #pragma message WARN("ARA_DOC_ARCHIVE_ID not defined, using default based on bundle ID")
+    #define ARA_DOC_ARCHIVE_ID BUNDLE_DOMAIN "." BUNDLE_MFR "." BUNDLE_NAME ".aradocumentarchive.1"
   #endif
 #endif
 

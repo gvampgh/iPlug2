@@ -10,7 +10,7 @@
 
 #import <QuartzCore/QuartzCore.h>
 
-#if defined IGRAPHICS_METAL
+#if defined IGRAPHICS_METAL || defined IGRAPHICS_GLES2 || defined IGRAPHICS_GLES3
 #import <Metal/Metal.h>
 #endif
 
@@ -116,7 +116,7 @@ static int MacKeyEventToVK(NSEvent* pEvent, int& flag)
       else
       {
         if (code >= 'a' && code <= 'z') code += 'A'-'a';
-        if (code == 25 && (flag & FSHIFT)) code = kVK_TAB;
+        if (code == 25 && (flag & kFSHIFT)) code = kVK_TAB;
         if (isalnum(code) || code==' ' || code == '\r' || code == '\n' || code ==27 || code == kVK_TAB) flag |= kFVIRTKEY;
       }
     }
@@ -131,6 +131,10 @@ static int MacKeyEventToVK(NSEvent* pEvent, int& flag)
   
   return code;
 }
+
+#ifndef IGRAPHICS_MENU_RCVR
+#warning The iPlug2 Obj-C namespace is not customized. Did you forget to include IPlugOBJCPrefix.pch?
+#endif
 
 @implementation IGRAPHICS_MENU_RCVR
 
@@ -163,7 +167,7 @@ static int MacKeyEventToVK(NSEvent* pEvent, int& flag)
   {
     IPopupMenu::Item* pMenuItem = pMenu->GetItem(i);
 
-    nsMenuItemTitle = [[[NSMutableString alloc] initWithCString:pMenuItem->GetText() encoding:NSUTF8StringEncoding] autorelease];
+    nsMenuItemTitle = [[[NSMutableString alloc] initWithUTF8String:pMenuItem->GetText()] autorelease];
 
     if (pMenu->GetPrefix())
     {
@@ -268,14 +272,8 @@ static int MacKeyEventToVK(NSEvent* pEvent, int& flag)
     // Center that in the proposed rect
     float heightDelta = outRect.size.height - textSize.height;
     
-    outRect.origin.x += 3;
-    outRect.size.width -= 6;
-    
-    if (heightDelta > 0) 
-    {
-      outRect.size.height -= heightDelta;
-      outRect.origin.y += (heightDelta / 2);
-    }
+    outRect.size.height -= heightDelta;
+    outRect.origin.y += (heightDelta / 2);
   }
   
   return outRect;
@@ -381,7 +379,64 @@ static int MacKeyEventToVK(NSEvent* pEvent, int& flag)
 
 extern StaticStorage<CoreTextFontDescriptor> sFontDescriptorCache;
 
+#ifdef IGRAPHICS_ACCESSKIT
+IGraphicsAccessibilityMac::IGraphicsAccessibilityMac(IGraphics& graphics, NSView* pView)
+: IGraphicsAccessibility(graphics)
+{
+  mAdapter = accesskit_macos_adapter_new((void*) pView, false, ActionHandler, this);
+}
+
+IGraphicsAccessibilityMac::~IGraphicsAccessibilityMac()
+{
+  accesskit_macos_adapter_free(mAdapter);
+}
+
+void IGraphicsAccessibilityMac::UpdateIfActive(accesskit_tree_update_factory factory, void* pUserData)
+{
+  if (accesskit_macos_queued_events* pEvents = accesskit_macos_adapter_update_if_active(mAdapter, factory, pUserData))
+    accesskit_macos_queued_events_raise(pEvents);
+}
+
+void IGraphicsAccessibilityMac::SetViewFocused(bool focused)
+{
+  if (focused == mViewFocused)
+    return;
+
+  mViewFocused = focused;
+
+  if (accesskit_macos_queued_events* pEvents = accesskit_macos_adapter_update_view_focus_state(mAdapter, focused))
+    accesskit_macos_queued_events_raise(pEvents);
+}
+
+NSArray* IGraphicsAccessibilityMac::GetChildren()
+{
+  return (NSArray*) accesskit_macos_adapter_view_children(mAdapter, ActivationHandler, this);
+}
+
+id IGraphicsAccessibilityMac::GetFocus()
+{
+  return (id) accesskit_macos_adapter_focus(mAdapter, ActivationHandler, this);
+}
+
+id IGraphicsAccessibilityMac::HitTest(NSPoint point)
+{
+  return (id) accesskit_macos_adapter_hit_test(mAdapter, point.x, point.y, ActivationHandler, this);
+}
+#endif
+
 @implementation IGRAPHICS_VIEW
+
+- (CALayer *)makeBackingLayer
+{
+  // CAMetalLayer is correct for both Metal and GLES - ANGLE uses Metal backend on macOS
+  // NB: this file is not ARC; the caller retains, so the layer must be autoreleased
+  // or it is stranded (with its drawable pool) every time the window closes
+#if defined IGRAPHICS_METAL || defined IGRAPHICS_GLES2 || defined IGRAPHICS_GLES3
+  return [[[CAMetalLayer alloc] init] autorelease];
+#else
+  return [[[CALayer alloc] init] autorelease];
+#endif
+}
 
 - (id) initWithIGraphics: (IGraphicsMac*) pGraphics
 {
@@ -393,18 +448,18 @@ extern StaticStorage<CoreTextFontDescriptor> sFontDescriptorCache;
   
   mMouseOutDuringDrag = false;
 
+  self.layer.frame = r;
   self.wantsLayer = YES;
   self.layer.opaque = YES;
   self.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
-  
   [self registerForDraggedTypes:[NSArray arrayWithObjects: NSFilenamesPboardType, nil]];
   
-  #if defined IGRAPHICS_METAL
-  self.layer = [CAMetalLayer new];
-  [(CAMetalLayer*)[self layer] setPixelFormat:MTLPixelFormatBGRA8Unorm];
-  ((CAMetalLayer*) self.layer).device = MTLCreateSystemDefaultDevice();
-  
-  #elif defined IGRAPHICS_GL
+  #if defined IGRAPHICS_METAL || defined IGRAPHICS_GLES2 || defined IGRAPHICS_GLES3
+  CAMetalLayer* mtlLayer = (CAMetalLayer*) self.layer;
+  [mtlLayer setPixelFormat:MTLPixelFormatBGRA8Unorm];
+  mtlLayer.device = [MTLCreateSystemDefaultDevice() autorelease]; // Create-rule +1, property assignment retains
+  mtlLayer.framebufferOnly = YES;
+  #elif defined IGRAPHICS_GL2 || defined IGRAPHICS_GL3
   NSOpenGLPixelFormatAttribute profile = NSOpenGLProfileVersionLegacy;
   #if defined IGRAPHICS_GL3
     profile = (NSOpenGLPixelFormatAttribute)NSOpenGLProfileVersion3_2Core;
@@ -430,21 +485,81 @@ extern StaticStorage<CoreTextFontDescriptor> sFontDescriptorCache;
   self.pixelFormat = pPixelFormat;
   self.openGLContext = pGLContext;
   self.wantsBestResolutionOpenGLSurface = YES;
-  #endif // IGRAPHICS_GL
+  #endif // IGRAPHICS_GL2 || defined IGRAPHICS_GL3
+  
+  #if defined IGRAPHICS_GLES2 || defined IGRAPHICS_GLES3
+  EGLDisplay display = eglGetPlatformDisplay(EGLenum(EGL_PLATFORM_ANGLE_ANGLE), 0, 0);
+  
+  if (!display) {
+    DBGMSG("eglGetPlatformDisplay() returned error %i", eglGetError());
+  }
+  
+  if (eglInitialize(display, nil, nil) == 0) {
+    DBGMSG("eglInitialize() returned error %i", eglGetError());
+  }
+  
+  const EGLint configAttribs[9] = {
+    EGL_BLUE_SIZE, 8,
+    EGL_GREEN_SIZE, 8,
+    EGL_RED_SIZE, 8,
+    EGL_DEPTH_SIZE, 24,
+    EGL_NONE};
+  EGLint numConfigs = 0;
+  EGLConfig configs[1];
+  
+  if (eglChooseConfig(display, configAttribs, configs, 1, &numConfigs) == 0) {
+    DBGMSG("eglChooseConfig() returned error %i", eglGetError());
+  }
+  
+  if (!configs[0]) {
+    DBGMSG("Empty config returned in eglChooseConfig()");
+  }
+  
+  #if defined IGRAPHICS_GLES2
+  const EGLint contextAttribs [5] = {
+    EGL_CONTEXT_MAJOR_VERSION, 2,
+    EGL_CONTEXT_MINOR_VERSION, 0,
+    EGL_NONE,
+  };
+  #elif defined IGRAPHICS_GLES3
+  const EGLint contextAttribs [5] = {
+    EGL_CONTEXT_MAJOR_VERSION, 3,
+    EGL_CONTEXT_MINOR_VERSION, 0,
+    EGL_NONE,
+  };
+  #endif
+  
+  EGLContext context = eglCreateContext(display, configs[0], nullptr, contextAttribs);
+  
+  if (!context) {
+    DBGMSG("eglCreateContext() returned error %d", eglGetError());
+  }
+  
+  EGLSurface surface = eglCreateWindowSurface(display, configs[0], (__bridge EGLNativeWindowType) [self layer], nullptr);
+  
+  if (!surface) {
+    DBGMSG("eglCreateWindowSurface() returned error %d", eglGetError());
+  }
 
-  #if !defined IGRAPHICS_GL
+  mEGLSurface = surface;
+  mEGLDisplay = display;
+  mEGLContext = context;
+  #endif
+
+
+  #if !defined IGRAPHICS_GL2 && !defined IGRAPHICS_GL3
   [self setTimer];
   #endif
   
   return self;
 }
 
-#ifdef IGRAPHICS_GL
+#if defined IGRAPHICS_GL2 || defined IGRAPHICS_GL3
 - (void) prepareOpenGL
 {
   [super prepareOpenGL];
   
-  [[self openGLContext] makeCurrentContext];
+  [self activateGLContext];
   
   // Synchronize buffer swaps with vertical refresh rate
   GLint swapInt = 1;
@@ -485,7 +600,7 @@ static CVReturn displayLinkCallback(CVDisplayLinkRef displayLink, const CVTimeSt
   cvReturn = CVDisplayLinkSetOutputCallback(mDisplayLink, &displayLinkCallback, (void*) mDisplaySource);
   assert(cvReturn == kCVReturnSuccess);
 
-  #ifdef IGRAPHICS_GL
+  #if defined IGRAPHICS_GL2 || defined IGRAPHICS_GL3
   CGLContextObj cglContext = [[self openGLContext] CGLContextObj];
   CGLPixelFormatObj cglPixelFormat = [[self pixelFormat] CGLPixelFormatObj];
   CVDisplayLinkSetCurrentCGDisplayFromOpenGLContext(mDisplayLink, cglContext, cglPixelFormat);
@@ -555,6 +670,88 @@ static CVReturn displayLinkCallback(CVDisplayLinkRef displayLink, const CVTimeSt
   return YES;
 }
 
+#ifdef IGRAPHICS_ACCESSKIT
+- (void) updateAccessibilityFocus
+{
+  if (mAccessibility)
+  {
+    NSWindow* pWindow = [self window];
+    mAccessibility->SetViewFocused(pWindow && [pWindow isKeyWindow] && [pWindow firstResponder] == self);
+  }
+}
+
+- (BOOL) becomeFirstResponder
+{
+  BOOL result = [super becomeFirstResponder];
+
+  // The window's first responder hasn't been updated yet
+  dispatch_async(dispatch_get_main_queue(), ^{ [self updateAccessibilityFocus]; });
+
+  return result;
+}
+
+- (BOOL) resignFirstResponder
+{
+  BOOL result = [super resignFirstResponder];
+  dispatch_async(dispatch_get_main_queue(), ^{ [self updateAccessibilityFocus]; });
+  return result;
+}
+
+- (void) windowKeyStateChanged: (NSNotification*) pNotification
+{
+  [self updateAccessibilityFocus];
+}
+
+- (NSArray*) accessibilityChildren
+{
+  NSArray* pChildren = [super accessibilityChildren];
+
+  if (mAccessibility)
+  {
+    NSArray* pControlChildren = mAccessibility->GetChildren();
+
+    // Any subviews (e.g. a text entry) come after the controls
+    if (pControlChildren)
+      pChildren = pChildren ? [pControlChildren arrayByAddingObjectsFromArray: pChildren] : pControlChildren;
+  }
+
+  return pChildren;
+}
+
+- (id) accessibilityFocusedUIElement
+{
+  if (mAccessibility && [[self window] firstResponder] == self)
+  {
+    id pElement = mAccessibility->GetFocus();
+
+    if (pElement)
+      return pElement;
+  }
+
+  return [super accessibilityFocusedUIElement];
+}
+
+- (id) accessibilityHitTest: (NSPoint) point
+{
+  // Subviews take priority, since they are on top of the controls
+  for (NSView* pSubview in [self subviews])
+  {
+    if (![pSubview isHidden] && NSPointInRect([self convertPoint: [[self window] convertPointFromScreen: point] fromView: nil], [pSubview frame]))
+      return [super accessibilityHitTest: point];
+  }
+
+  if (mAccessibility)
+  {
+    id pElement = mAccessibility->HitTest(point);
+
+    if (pElement)
+      return pElement;
+  }
+
+  return [super accessibilityHitTest: point];
+}
+#endif
+
 - (BOOL) acceptsFirstMouse: (NSEvent*) pEvent
 {
   return YES;
@@ -563,6 +760,19 @@ static CVReturn displayLinkCallback(CVDisplayLinkRef displayLink, const CVTimeSt
 - (void) viewDidMoveToWindow
 {
   NSWindow* pWindow = [self window];
+
+#ifdef IGRAPHICS_ACCESSKIT
+  [[NSNotificationCenter defaultCenter] removeObserver:self name:NSWindowDidBecomeKeyNotification object:nil];
+  [[NSNotificationCenter defaultCenter] removeObserver:self name:NSWindowDidResignKeyNotification object:nil];
+
+  if (pWindow)
+  {
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(windowKeyStateChanged:) name:NSWindowDidBecomeKeyNotification object:pWindow];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(windowKeyStateChanged:) name:NSWindowDidResignKeyNotification object:pWindow];
+  }
+
+  dispatch_async(dispatch_get_main_queue(), ^{ [self updateAccessibilityFocus]; });
+#endif
   
   if (pWindow)
   {
@@ -574,10 +784,17 @@ static CVReturn displayLinkCallback(CVDisplayLinkRef displayLink, const CVTimeSt
     if (mGraphics)
       mGraphics->SetScreenScale(newScale);
     
-    #ifdef IGRAPHICS_METAL
+    #if defined IGRAPHICS_METAL || defined IGRAPHICS_GLES2 || defined IGRAPHICS_GLES3
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(frameDidChange:)
                                                  name:NSViewFrameDidChangeNotification
+                                               object:self];
+    #endif
+    
+    #if defined IGRAPHICS_GL2 || defined IGRAPHICS_GL3
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(frameDidChange:)
+                                                 name:NSViewGlobalFrameDidChangeNotification
                                                object:self];
     #endif
     
@@ -609,9 +826,11 @@ static CVReturn displayLinkCallback(CVDisplayLinkRef displayLink, const CVTimeSt
   if (newScale != mGraphics->GetScreenScale())
     mGraphics->SetScreenScale(newScale);
 
-#if defined IGRAPHICS_GL
+  self.layer.contentsScale = [[self window] backingScaleFactor];
+
+#if defined IGRAPHICS_GL2 || defined IGRAPHICS_GL3
   self.layer.contentsScale = 1./newScale;
-#elif defined IGRAPHICS_METAL
+#elif defined IGRAPHICS_METAL || defined IGRAPHICS_GLES2 || defined IGRAPHICS_GLES3
   [(CAMetalLayer*)[self layer] setDrawableSize:CGSizeMake(self.frame.size.width * newScale,
                                                           self.frame.size.height * newScale)];
 #endif
@@ -626,7 +845,7 @@ static CVReturn displayLinkCallback(CVDisplayLinkRef displayLink, const CVTimeSt
 // not called for layer backed views
 - (void) drawRect: (NSRect) bounds
 {
-  #if !defined IGRAPHICS_GL && !defined IGRAPHICS_METAL
+  #if defined IGRAPHICS_CPU
   if (mGraphics)
   {
     mGraphics->SetPlatformContext([self getCGContextRef]);
@@ -644,9 +863,6 @@ static CVReturn displayLinkCallback(CVDisplayLinkRef displayLink, const CVTimeSt
       mGraphics->Draw(drawRects);
     }
   }
-  #else // this gets called on resize
-  //TODO: set GL context/flush?
-  //mGraphics->Draw(mDirtyRects);
   #endif
 }
 
@@ -658,18 +874,14 @@ static CVReturn displayLinkCallback(CVDisplayLinkRef displayLink, const CVTimeSt
   {
     mGraphics->SetAllControlsClean();
       
-    #if !defined IGRAPHICS_GL && !defined IGRAPHICS_METAL // for layer-backed views setNeedsDisplayInRect/drawRect is not called
+    #if defined IGRAPHICS_CPU
       for (int i = 0; i < mDirtyRects.Size(); i++)
         [self setNeedsDisplayInRect:ToNSRect(mGraphics, mDirtyRects.Get(i))];
     #else
-      #ifdef IGRAPHICS_GL
-        [[self openGLContext] makeCurrentContext];
-      #endif
+    IGraphics::ScopedGLContext scopedGLCtx {mGraphics};
       // so just draw on each frame, if something is dirty
-      mGraphics->Draw(mDirtyRects);
-    #endif
-    #ifdef IGRAPHICS_GL
-    [[self openGLContext] flushBuffer];
+    mGraphics->Draw(mDirtyRects);
+    [self swapBuffers]; // No-op for Metal
     #endif
   }
 }
@@ -1079,6 +1291,18 @@ static void MakeCursorFromName(NSCursor*& cursor, const char *name)
   [self endUserInput ];
 }
 
+// Escape cancels text entry (as on Windows) instead of committing it.
+- (BOOL) control: (NSControl*) control textView: (NSTextView*) textView doCommandBySelector: (SEL) commandSelector
+{
+  if (commandSelector == @selector(cancelOperation:))
+  {
+    [self endUserInput ];
+    mGraphics->SetAllControlsDirty();
+    return YES;
+  }
+  return NO;
+}
+
 - (IPopupMenu*) createPopupMenu: (IPopupMenu&) menu : (NSRect) bounds;
 {
   IGRAPHICS_MENU_RCVR* pDummyView = [[[IGRAPHICS_MENU_RCVR alloc] initWithFrame:bounds] autorelease];
@@ -1184,7 +1408,7 @@ static void MakeCursorFromName(NSCursor*& cursor, const char *name)
   [mTextFieldView setTextColor:ToNSColor(text.mTextEntryFGColor)];
   [mTextFieldView setBackgroundColor:ToNSColor(text.mTextEntryBGColor)];
 
-  [mTextFieldView setStringValue: [NSString stringWithCString:str encoding:NSUTF8StringEncoding]];
+  [mTextFieldView setStringValue: [NSString stringWithUTF8String:str]];
 
 #ifndef COCOA_TEXTENTRY_BORDERED
   [mTextFieldView setBordered: NO];
@@ -1236,7 +1460,7 @@ static void MakeCursorFromName(NSCursor*& cursor, const char *name)
   if (c < 0) return @"";
 
   const char* tooltip = mGraphics->GetControl(c)->GetTooltip();
-  return CStringHasContents(tooltip) ? [NSString stringWithCString:tooltip encoding:NSUTF8StringEncoding] : @"";
+  return CStringHasContents(tooltip) ? [NSString stringWithUTF8String:tooltip] : @"";
 }
 
 - (void) registerToolTip: (IRECT&) bounds
@@ -1263,9 +1487,10 @@ static void MakeCursorFromName(NSCursor*& cursor, const char *name)
     NSArray* pFiles = [pPasteBoard propertyListForType:NSFilenamesPboardType];
     NSPoint point = [sender draggingLocation];
     NSPoint relativePoint = [self convertPoint: point fromView:nil];
-    // TODO - fix or remove these values
-    float x = relativePoint.x;// - 2.f;
-    float y = relativePoint.y;// - 3.f;
+
+    const float scale = mGraphics->GetDrawScale();
+    const float x = relativePoint.x / scale;
+    const float y = relativePoint.y / scale;
     if ([pFiles count] == 1)
     {
       NSString* pFirstFile = [pFiles firstObject];
@@ -1285,13 +1510,24 @@ static void MakeCursorFromName(NSCursor*& cursor, const char *name)
   return YES;
 }
 
-#ifdef IGRAPHICS_METAL
+- (NSDragOperation)draggingSession:(NSDraggingSession*) session sourceOperationMaskForDraggingContext:(NSDraggingContext)context
+{
+  return NSDragOperationCopy;
+}
+
+#if defined IGRAPHICS_METAL || defined IGRAPHICS_GLES2 || defined IGRAPHICS_GLES3
 - (void) frameDidChange:(NSNotification*) pNotification
 {
   CGFloat scale = [[self window] backingScaleFactor];
 
   [(CAMetalLayer*)[self layer] setDrawableSize:CGSizeMake(self.frame.size.width * scale,
                                                           self.frame.size.height * scale)];
+}
+#endif
+#if defined IGRAPHICS_GL2 || defined IGRAPHICS_GL3
+- (void) frameDidChange:(NSNotification*) pNotification
+{
+  [self activateGLContext];
 }
 #endif
 
@@ -1331,5 +1567,58 @@ static void MakeCursorFromName(NSCursor*& cursor, const char *name)
 //  else // EUIResizerMode::Size
 //    mGraphics->Resize(mGraphics->Width(), mGraphics->Height(), Clip(std::min(scaleX, scaleY), 0.1f, 10.f));
 //}
+
+- (void) activateGLContext
+{
+#if defined IGRAPHICS_GL2 || defined IGRAPHICS_GL3
+  [[self openGLContext] makeCurrentContext];
+#endif
+
+#if defined IGRAPHICS_GLES2 || defined IGRAPHICS_GLES3
+  if (mEGLDisplay != EGL_NO_DISPLAY && mEGLContext != EGL_NO_CONTEXT)
+    eglMakeCurrent(mEGLDisplay, mEGLSurface, mEGLSurface, mEGLContext);
+#endif
+}
+
+- (void) deactivateGLContext
+{
+#if defined IGRAPHICS_GL2 || defined IGRAPHICS_GL3
+  [NSOpenGLContext clearCurrentContext];
+#endif
+
+#if defined IGRAPHICS_GLES2 || defined IGRAPHICS_GLES3
+  if (mEGLDisplay != EGL_NO_DISPLAY)
+    eglMakeCurrent(mEGLDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+#endif
+}
+
+- (void) swapBuffers
+{
+#if defined IGRAPHICS_GL2 || defined IGRAPHICS_GL3
+  [[self openGLContext] flushBuffer];
+#endif
+
+#if defined IGRAPHICS_GLES2 || defined IGRAPHICS_GLES3
+  if (mEGLDisplay != EGL_NO_DISPLAY && mEGLSurface != EGL_NO_SURFACE)
+    eglSwapBuffers(mEGLDisplay, mEGLSurface);
+#endif
+}
+
+#if defined IGRAPHICS_GLES2 || defined IGRAPHICS_GLES3
+- (EGLDisplay) getEGLDisplay
+{
+  return mEGLDisplay;
+}
+
+- (EGLSurface) getEGLSurface
+{
+  return mEGLSurface;
+}
+
+- (EGLContext) getEGLContext
+{
+  return mEGLContext;
+}
+#endif
 
 @end

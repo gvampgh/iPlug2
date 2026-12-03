@@ -25,7 +25,8 @@ BEGIN_IGRAPHICS_NAMESPACE
 class IGraphics;
 class IControl;
 
-/** An editor delegate base class for a SOMETHING that uses IGraphics for it's UI */
+/** An editor delegate base class that uses IGraphics for the UI
+* @ingroup EditorDelegates */
 class IGEditorDelegate : public IEditorDelegate
 {
   friend class IGraphics;
@@ -41,7 +42,8 @@ public:
   void* OpenWindow(void* pHandle) final;
   void CloseWindow() final;
   void SetScreenScale(float scale) final;
-  
+  void OnParentWindowResize(int width, int height) override;
+
   bool OnKeyDown(const IKeyPress& key) override;
   bool OnKeyUp(const IKeyPress& key) override;
     
@@ -49,7 +51,7 @@ public:
   bool SerializeEditorState(IByteChunk& chunk) const override;
   int UnserializeEditorState(const IByteChunk& chunk, int startPos) override;
     
-  //The rest should be final, but the WebSocketEditorDelegate needs to override them
+  //The rest should be final, but speciality cases can override
   void SendControlValueFromDelegate(int ctrlTag, double normalizedValue) override;
   void SendControlMsgFromDelegate(int ctrlTag, int msgTag, int dataSize = 0, const void* pData = nullptr) override;
   void SendMidiMsgFromDelegate(const IMidiMsg& msg) override;
@@ -84,19 +86,34 @@ public:
   
   /** Unserializes the size and scale of the IGraphics.
    * @param chunk The incoming chunk where data is stored to unserialize
-   * @param startPos The start position in the chunk where parameter values are stored
+   * @param startPos The start position in the chunk where editor size data is stored
    * @return The new chunk position (endPos) */
   int UnserializeEditorSize(const IByteChunk& chunk, int startPos);
     
+#ifdef OS_LINUX
+  /** Create the editor model before a host asks for its size, without opening a window. */
+  bool PrepareGraphics();
+  /** Apply and remember an explicit host scale, including before attachment. */
+  bool SetHostScreenScale(float scale);
+  bool HasHostScreenScale() const { return mHostScreenScale > 0.f; }
+
+  /** Complete a pending native close on the owner's main thread, outside graphics dispatch. */
+  bool CloseWindowIfRequested();
+#endif
+
 protected:
   std::function<IGraphics*()> mMakeGraphicsFunc = nullptr;
   std::function<void(IGraphics* pGraphics)> mLayoutFunc = nullptr;
+
 private:
   std::unique_ptr<IGraphics> mGraphics;
   int mLastWidth = 0;
   int mLastHeight = 0;
   float mLastScale = 0.f;
   bool mClosing = false; // used to prevent re-entrancy on closing
+#ifdef OS_LINUX
+  float mHostScreenScale = 0.f;
+#endif
 };
 
 END_IGRAPHICS_NAMESPACE

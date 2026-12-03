@@ -34,7 +34,7 @@ int MetadataToArray(WDL_StringKeyedArray<char*> *metadata, WDL_TypedBuf<const ch
   for (int i=0; i < metadata->GetSize(); ++i)
   {
     const char *k, *v=metadata->Enumerate(i, &k);
-    if (k && v)
+    if (k && v && v[0])
     {
       metadata_arr->Add(k);
       metadata_arr->Add(v);
@@ -124,6 +124,7 @@ void XMLCompliantAppend(WDL_FastString *str, const char *txt, bool is_value)
       case '>': str->Append("&gt;"); break;
       case '&': str->Append("&amp;"); break;
       case ' ': str->Append(is_value ? " " : "_"); break;
+      case ':': if (!is_value) { str->Append("_"); break; } // else fall through
       default: str->Append(&c,1); break;
     }
   }
@@ -471,6 +472,23 @@ bool HasScheme(const char *scheme, WDL_StringKeyedArray<char*> *metadata)
   return false;
 }
 
+bool DeleteScheme(const char *scheme, WDL_StringKeyedArray<char*> *metadata)
+{
+  if (!scheme || !scheme[0] || !metadata) return false;
+
+  bool ismatch=false, did_del=false;
+  int idx=metadata->LowerBound(scheme, &ismatch);
+  for (int i=idx; i < metadata->GetSize(); ++i)
+  {
+    const char *key=NULL;
+    metadata->Enumerate(idx, &key);
+    if (!key || strnicmp(key, scheme, strlen(scheme))) break;
+    metadata->DeleteByIndex(i--);
+    did_del=true;
+  }
+  return did_del;
+}
+
 
 WDL_INT64 _ATOI64(const char *str)
 {
@@ -519,6 +537,12 @@ int PackIXMLChunk(WDL_HeapBuf *hb, WDL_StringKeyedArray<char*> *metadata, int pa
     if (!sec) continue;
 
     key += strlen(sec)+1;
+
+    // metadata can get recursively re-encoded in ixml
+    if (!strncmp(key, "ASWG:", 5)) continue;
+    if (!strncmp(key, "BWF:", 4)) continue;
+    if (!strncmp(key, "IXML:", 5)) continue;
+
     if (!strcmp(sec, "BWF"))
     {
       if (!strcmp(key, "Description")) key="BWF_DESCRIPTION";
@@ -552,6 +576,7 @@ int PackIXMLChunk(WDL_HeapBuf *hb, WDL_StringKeyedArray<char*> *metadata, int pa
     if (!strcmp(key, "BWF_TIME_REFERENCE"))
     {
       WDL_UINT64 pos=_ATOI64(val);
+      if (!pos) continue;
       int hi=pos>>32, lo=(pos&0xFFFFFFFF);
       ixml.AppendFormatted(4096, "<%s_HIGH>%d</%s_HIGH>", key, hi, key);
       ixml.AppendFormatted(4096, "<%s_LOW>%d</%s_LOW>", key, lo, key);
@@ -567,16 +592,11 @@ int PackIXMLChunk(WDL_HeapBuf *hb, WDL_StringKeyedArray<char*> *metadata, int pa
       val=v;
     }
 
-    if (!strncmp(val, "#junk#", 6))
-    {
-      junklen += 11+2*strlen(key)+strlen(val);
-      continue;
-    }
-
     ixml.Append("<");
     XMLCompliantAppend(&ixml, key, false);
     ixml.Append(">");
     XMLCompliantAppend(&ixml, val, true);
+    if (!strcmp(key,"BWF_ORIGINATION_TIME") && strlen(val) == 5) ixml.Append(":00");
     ixml.Append("</");
     XMLCompliantAppend(&ixml, key, false);
     ixml.Append(">");
@@ -593,8 +613,8 @@ int PackIXMLChunk(WDL_HeapBuf *hb, WDL_StringKeyedArray<char*> *metadata, int pa
     int len=ixmllen+1+junklen;
     if (len < padtolen) len=padtolen;
     if (len&1) ++len;
-    unsigned char *p=(unsigned char*)hb->Resize(olen+len);
-    if (p)
+    unsigned char *p=(unsigned char*)hb->ResizeOK(olen+len);
+    if (WDL_NORMALLY(p != NULL))
     {
       memcpy(p+olen, ixml.Get(), ixmllen);
       memset(p+olen+ixmllen, 0, len-ixmllen);
@@ -731,8 +751,8 @@ int PackXMPChunk(WDL_HeapBuf *hb, WDL_StringKeyedArray<char*> *metadata)
   int xmplen=xmp.GetLength();
   int len=xmplen+1;
   if (len&1) ++len;
-  unsigned char *p=(unsigned char*)hb->Resize(olen+len);
-  if (p)
+  unsigned char *p=(unsigned char*)hb->ResizeOK(olen+len);
+  if (WDL_NORMALLY(p != NULL))
   {
     memcpy(p+olen, xmp.Get(), xmplen);
     memset(p+olen+xmplen, 0, len-xmplen);
@@ -777,9 +797,10 @@ int PackVorbisFrame(WDL_HeapBuf *hb, WDL_StringKeyedArray<char*> *metadata, bool
     }
   }
 
-  unsigned char *buf=(unsigned char*)hb->Resize(olen+framelen)+olen;
-  if (buf)
+  unsigned char *buf=(unsigned char*)hb->ResizeOK(olen+framelen);
+  if (WDL_NORMALLY(buf != NULL))
   {
+    buf += olen;
     unsigned char *p=buf;
     memcpy(p, &vendorlen, 4);
     p += 4;
@@ -889,7 +910,7 @@ int PackApeChunk(WDL_HeapBuf *hb, WDL_StringKeyedArray<char*> *metadata)
     const char *val=metadata->Enumerate(i, &key);
     if (strlen(key) < 5 || strncmp(key, "APE:", 4) || !val || !val[0]) continue;
     key += 4;
-    if (!apelen) apelen += 64;
+    if (!apelen) apelen=64; // includes header and footer
     if (!strncmp(key, "User Defined", 12))
     {
       const char *k, *v;
@@ -905,14 +926,15 @@ int PackApeChunk(WDL_HeapBuf *hb, WDL_StringKeyedArray<char*> *metadata)
   }
   if (!apelen) return false;
 
-  unsigned char *buf=(unsigned char*)hb->Resize(olen+apelen)+olen;
-  if (buf)
+  unsigned char *buf=(unsigned char*)hb->ResizeOK(olen+apelen);
+  if (WDL_NORMALLY(buf != NULL))
   {
+    buf += olen;
     unsigned char *p=buf;
     memcpy(p, "APETAGEX", 8);
     p += 8;
     _AddInt32LE(2000); // version
-    _AddInt32LE(apelen-32);
+    _AddInt32LE(apelen-32); // includes footer but not header
     _AddInt32LE(cnt);
     _AddInt32LE((1<<31)|(1<<30)|(1<<29)); // tag contains header and footer, this is the header
     _AddInt32LE(0);
@@ -951,7 +973,7 @@ int PackApeChunk(WDL_HeapBuf *hb, WDL_StringKeyedArray<char*> *metadata)
     memcpy(p, "APETAGEX", 8);
     p += 8;
     _AddInt32LE(2000); // version
-    _AddInt32LE(apelen-32);
+    _AddInt32LE(apelen-32); // includes footer but not header
     _AddInt32LE(cnt);
     _AddInt32LE((1<<31)|(1<<30)|(1<<28)); // tag contains header and footer, this is the footer
     _AddInt32LE(0);
@@ -1039,6 +1061,8 @@ bool EnumMetadataKeyFromMexKey(const char *mexkey, int idx, char *key, int keyle
   // BWF
   // INFO
   // ID3
+  // QT
+  // PKEY
   // APE
   // VORBIS
   // CART
@@ -1053,6 +1077,8 @@ bool EnumMetadataKeyFromMexKey(const char *mexkey, int idx, char *key, int keyle
   {
     "INFO:INAM",
     "ID3:TIT2",
+    "QT:title",
+    "PKEY:Title",
     "APE:Title",
     "VORBIS:TITLE",
     "CART:Title",
@@ -1067,6 +1093,8 @@ bool EnumMetadataKeyFromMexKey(const char *mexkey, int idx, char *key, int keyle
   {
     "INFO:IART",
     "ID3:TPE1",
+    "QT:artist",
+    "PKEY:Music_AlbumArtist",
     "APE:Artist",
     "VORBIS:ARTIST",
     "CART:Artist",
@@ -1079,6 +1107,8 @@ bool EnumMetadataKeyFromMexKey(const char *mexkey, int idx, char *key, int keyle
     "INFO:IALB",
     "INFO:IPRD",
     "ID3:TALB",
+    "QT:album",
+    "PKEY:Music_AlbumTitle",
     "APE:Album",
     "VORBIS:ALBUM",
     "XMP:dm/album",
@@ -1090,6 +1120,9 @@ bool EnumMetadataKeyFromMexKey(const char *mexkey, int idx, char *key, int keyle
     "INFO:ICRD",
     "ID3:TYER",
     "ID3:TDRC",
+    "QT:year",
+    "QT:creation_time",
+    "PKEY:Media_DateEncoded",
     "APE:Year",
     "APE:Record Date",
     "VORBIS:DATE",
@@ -1101,6 +1134,8 @@ bool EnumMetadataKeyFromMexKey(const char *mexkey, int idx, char *key, int keyle
   {
     "INFO:IGNR",
     "ID3:TCON",
+    "QT:genre",
+    "PKEY:Music_Genre",
     "APE:Genre",
     "VORBIS:GENRE",
     "CART:Category",
@@ -1111,6 +1146,8 @@ bool EnumMetadataKeyFromMexKey(const char *mexkey, int idx, char *key, int keyle
   {
     "INFO:ICMT",
     "ID3:COMM",
+    "QT:comment",
+    "PKEY:Comment",
     "APE:Comment",
     "VORBIS:COMMENT",
     "CART:TagText",
@@ -1127,6 +1164,8 @@ bool EnumMetadataKeyFromMexKey(const char *mexkey, int idx, char *key, int keyle
     "INFO:ISBJ",
     "INFO:IKEY",
     "ID3:TIT3",
+    "QT:description",
+    "PKEY:FileDescription",
     "APE:Subtitle",
     "VORBIS:DESCRIPTION",
     "XMP:dc/description",
@@ -1136,6 +1175,7 @@ bool EnumMetadataKeyFromMexKey(const char *mexkey, int idx, char *key, int keyle
   {
     "ACID:BPM",
     "ID3:TBPM",
+    "PKEY:Music_BeatsPerMinute",
     "APE:BPM",
     "VORBIS:BPM",
     "XMP:dm/tempo",
@@ -1145,6 +1185,7 @@ bool EnumMetadataKeyFromMexKey(const char *mexkey, int idx, char *key, int keyle
   {
     "ACID:KEY",
     "ID3:TKEY",
+    "PKEY:Music_InitialKey",
     "APE:Key",
     "VORBIS:KEY",
     "XMP:dm/key",
@@ -1154,6 +1195,7 @@ bool EnumMetadataKeyFromMexKey(const char *mexkey, int idx, char *key, int keyle
   {
     "INFO:TRCK",
     "ID3:TRCK",
+    "QT:track",
     "APE:Track",
     "VORBIS:TRACKNUMBER",
     "CART:CutID",
@@ -1244,7 +1286,6 @@ bool HandleMexMetadataRequest(const char *mexkey, char *buf, int buflen,
   return false;
 }
 
-
 void WriteMetadataPrefPos(double prefpos, int srate,  // prefpos <= 0.0 to clear
   WDL_StringKeyedArray<char*> *metadata)
 {
@@ -1252,32 +1293,84 @@ void WriteMetadataPrefPos(double prefpos, int srate,  // prefpos <= 0.0 to clear
 
   metadata->Delete("BWF:TimeReference");
   metadata->Delete("ID3:TXXX:TIME_REFERENCE");
-  metadata->Delete("IXML:BEXT:BWF_TIME_REFERENCE_HIGH");
-  metadata->Delete("IXML:BEXT:BWF_TIME_REFERENCE_LOW");
-  metadata->Delete("XMP:dm/relativeTimestamp");
   metadata->Delete("VORBIS:TIME_REFERENCE");
+  metadata->Delete("IXML:BEXT:BWF_TIME_REFERENCE_LOW");
+  metadata->Delete("IXML:BEXT:BWF_TIME_REFERENCE_HIGH");
+  metadata->Delete("XMP:dm/relativeTimestamp");
 
-  if (prefpos > 0.0 && srate > 1)
+  if (prefpos > 0.0 && WDL_NORMALLY(srate > 1))
   {
     char buf[128];
-    if (srate > 0.0)
-    {
-      snprintf(buf, sizeof(buf), "%.0f", floor(prefpos*(double)srate));
-      metadata->Insert("BWF:TimeReference", strdup(buf));
-      // BWF:TimeReference causes IXML:BEXT element to be written as well
-      metadata->Insert("ID3:TXXX:TIME_REFERENCE", strdup(buf));
-      metadata->Insert("VORBIS:TIME_REFERENCE", strdup(buf));
-    }
-    snprintf(buf, sizeof(buf), "%.0f", floor(prefpos*1000.0));
+
+    snprintf(buf, sizeof(buf), "%.0f", floor(prefpos*(double)srate));
+    metadata->Insert("BWF:TimeReference", strdup(buf));
+    // BWF:TimeReference causes IXML:BEXT element to be written as well
+    metadata->Insert("ID3:TXXX:TIME_REFERENCE", strdup(buf));
+    metadata->Insert("VORBIS:TIME_REFERENCE", strdup(buf));
+
+    snprintf(buf, sizeof(buf), "%09.0f", floor(prefpos*1000.0));
     metadata->Insert("XMP:dm/relativeTimestamp", strdup(buf));
   }
 }
 
+bool ReadMetadataPrefPos(WDL_StringKeyedArray<char*> *metadata, int srate, double *prefpos)
+{
+  if (WDL_NOT_NORMALLY(!metadata || !prefpos)) return false;
+
+  const char *v=metadata->Get("BWF:TimeReference");
+  if (!v || !v[0]) v=metadata->Get("ID3:TXXX:TIME_REFERENCE");
+  if (!v || !v[0]) v=metadata->Get("VORBIS:TIME_REFERENCE");
+  if (v && v[0])
+  {
+    if (WDL_NOT_NORMALLY(srate <= 1)) return false;
+    WDL_UINT64 i=ParseUInt64(v);
+    *prefpos=(double)i/(double)srate;
+    return true;
+  }
+
+  v=metadata->Get("IXML:BEXT:BWF_TIME_REFERENCE_LOW");
+  if (v && v[0])
+  {
+    if (WDL_NOT_NORMALLY(srate <= 1)) return false;
+    WDL_UINT64 ipos=atoi(v);
+    v=metadata->Get("IXML:BEXT:BWF_TIME_REFERENCE_HIGH");
+    if (v && v[0]) ipos |= ((WDL_UINT64)atoi(v))<<32;
+    *prefpos=(double)ipos/(double)srate;
+    return true;
+  }
+
+  v=metadata->Get("XMP:dm/relativeTimestamp");
+  if (v && v[0])
+  {
+    WDL_UINT64 i=ParseUInt64(v);
+    *prefpos=(double)i*0.001;
+    return true;
+  }
+
+  return false;
+}
+
+bool IsImageMetadata(const char *key)
+{
+  return !strncmp(key, "ID3:APIC", 8) || !strncmp(key, "FLACPIC:APIC", 12);
+}
+
+void DeleteAllImageMetadata(WDL_StringKeyedArray<char*> *metadata)
+{
+  for (int i=0; i < metadata->GetSize(); ++i)
+  {
+    const char *key;
+    metadata->Enumerate(i, &key);
+    if (IsImageMetadata(key)) metadata->DeleteByIndex(i--);
+  }
+}
 
 void AddMexMetadata(WDL_StringKeyedArray<char*> *mex_metadata,
   WDL_StringKeyedArray<char*> *metadata, int srate)
 {
   if (!mex_metadata || !metadata) return;
+
+  bool added_img_metadata=false;
 
   for (int idx=0; idx < mex_metadata->GetSize(); ++idx)
   {
@@ -1290,6 +1383,17 @@ void AddMexMetadata(WDL_StringKeyedArray<char*> *mex_metadata,
       WriteMetadataPrefPos((double)ms/1000.0, srate, metadata);
       // caller may still have to do stuff if prefpos is represented
       // in some other way outside the metadata we handle, like wavpack
+      continue;
+    }
+
+    if (IsImageMetadata(mexkey))
+    {
+      if (!added_img_metadata)
+      {
+        added_img_metadata=true;
+        DeleteAllImageMetadata(metadata);
+      }
+      metadata->Insert(mexkey, strdup(val));
       continue;
     }
 
@@ -1328,8 +1432,7 @@ void DumpMetadata(WDL_FastString *str, WDL_StringKeyedArray<char*> *metadata)
     }
   }
 
-  int i;
-  for (i=0; i < metadata->GetSize(); ++i)
+  for (int i=0; i < metadata->GetSize(); ++i)
   {
     const char *key;
     const char *val=metadata->Enumerate(i, &key);
@@ -1351,7 +1454,7 @@ void DumpMetadata(WDL_FastString *str, WDL_StringKeyedArray<char*> *metadata)
   }
 
   int unk_cnt=0;
-  for (i=0; i < metadata->GetSize(); ++i)
+  for (int i=0; i < metadata->GetSize(); ++i)
   {
     const char *key;
     const char *val=metadata->Enumerate(i, &key);
@@ -1537,7 +1640,7 @@ void DeleteID3Raw(WDL_PtrList<ID3RawTag> *rawtags, const char *key)
   key += 4;
   const char *subkey=NULL;
   int suboffs=0, sublen=0;
-  if (key[4])
+  if (key[4] && strncmp(key, "APIC", 4))
   {
     if (!strncmp(key, "TXXX:", 5)) suboffs=3;
     else if (!strncmp(key, "PRIV:", 5)) suboffs=2;
@@ -1654,7 +1757,7 @@ int PackID3Chunk(WDL_HeapBuf *hb, WDL_StringKeyedArray<char*> *metadata,
       int desclen=wdl_min(strlen(desc), 63);
 
       int apic_hdrlen=1+strlen(mime)+1+1+desclen+1;
-      char *p=(char*)apic_hdr.Resize(apic_hdrlen);
+      char *p=(char*)apic_hdr.ResizeOK(apic_hdrlen);
       if (p)
       {
         *p++=3; // UTF-8
@@ -1702,9 +1805,10 @@ int PackID3Chunk(WDL_HeapBuf *hb, WDL_StringKeyedArray<char*> *metadata,
   if (id3len)
   {
     id3len += 10;
-    unsigned char *buf=(unsigned char*)hb->Resize(olen+id3len)+olen;
-    if (buf)
+    unsigned char *buf=(unsigned char*)hb->ResizeOK(olen+id3len);
+    if (WDL_NORMALLY(buf != NULL))
     {
+      buf += olen;
       chapcnt=0;
       unsigned char *p=buf;
       memcpy(p,"ID3\x04\x00\x00", 6);
@@ -1775,11 +1879,11 @@ int PackID3Chunk(WDL_HeapBuf *hb, WDL_StringKeyedArray<char*> *metadata,
           memcpy(p, "\x00\x00\x03", 3); // UTF-8
           p += 3;
           if (lang && strlen(lang) >= 3 &&
-              tolower(*lang) >= 'a' && tolower(*lang) <= 'z')
+              tolower_safe(*lang) >= 'a' && tolower_safe(*lang) <= 'z')
           {
-            *p++=tolower(*lang++);
-            *p++=tolower(*lang++);
-            *p++=tolower(*lang++);
+            *p++=tolower_safe(*lang++);
+            *p++=tolower_safe(*lang++);
+            *p++=tolower_safe(*lang++);
             *p++=0;
           }
           else
@@ -1925,39 +2029,6 @@ int PackID3Chunk(WDL_HeapBuf *hb, WDL_StringKeyedArray<char*> *metadata,
 
   return hb->GetSize()-olen;
 }
-
-double ReadMetadataPrefPos(WDL_StringKeyedArray<char*> *metadata, double srate)
-{
-  if (!metadata) return -1.0;
-
-  const char *v=metadata->Get("BWF:TimeReference");
-  if (!v || !v[0]) v=metadata->Get("ID3:TXXX:TIME_REFERENCE");
-  if (!v || !v[0]) v=metadata->Get("VORBIS:TIME_REFERENCE");
-  if (v && v[0] && srate > 0.0)
-  {
-    WDL_UINT64 i=ParseUInt64(v);
-    return (double)i/srate;
-  }
-
-  v=metadata->Get("IXML:BEXT:BWF_TIME_REFERENCE_LOW");
-  if (v && v[0] && srate > 0.0)
-  {
-    WDL_UINT64 ipos=atoi(v);
-    v=metadata->Get("IXML:BEXT:BWF_TIME_REFERENCE_HIGH");
-    if (v && v[0]) ipos |= ((WDL_UINT64)atoi(v))<<32;
-    return (double)ipos/srate;
-  }
-
-  v=metadata->Get("XMP:dm/relativeTimestamp");
-  if (v && v[0])
-  {
-    WDL_UINT64 i=ParseUInt64(v);
-    return (double)i/1000.0;
-  }
-
-  return -1.0;
-}
-
 
 // nch 0 means channel count agnostic
 // nch -1 means high order ambisonic, nch must? be an integer squared, layout tag must be or'd with the number of channels
@@ -2182,61 +2253,107 @@ bool PackFlacPicBase64(WDL_StringKeyedArray<char*> *metadata,
   return false;
 }
 
-bool ExportMetadataImageToTmpFile(const char *srcfn, const char *infostr,
-  WDL_FastString *imgdesc, WDL_FastString *imgtype, WDL_FastString *imgfn)
+bool ExportMetadataImageToTmpFile(const char *srcfn, const char *infostr, WDL_FastString *imgfn)
 {
   if (!srcfn || !srcfn[0] || !infostr || !infostr[0] || !imgfn) return false;
 
-  WDL_HeapBuf tmp;
-  int tmplen=strlen(infostr);
-  if (!tmp.ResizeOK(tmplen+1)) return false;
-  memcpy(tmp.Get(), infostr, tmplen+1);
+  const char *offs = strstr(infostr,"offset:");
+  const char *len = strstr(infostr,"length:");
+  if (!offs || !len) return false;
 
-  const char *ext=NULL, *mime=NULL, *desc=NULL, *type=NULL, *offs=NULL, *len=NULL;
-  char *p=(char*)tmp.Get();
-  for (int i=0; i < tmplen; ++i)
+  const WDL_INT64 ioffs = (WDL_INT64)atof(offs+7);
+  const int ilen = atoi(len+7);
+  if (ioffs<1 || ilen < 1) return false;
+
+  int mimelen = 0;
+  const char *mime = strstr(infostr,"mime:");
+  if (mime)
   {
-    if (!strncmp(p+i, "ext:", 4)) { if (i) p[i-1]=0; i += 4; ext=p+i; }
-    else if (!strncmp(p+i, "mime:", 5)) { if (i) p[i-1]=0; i += 5; mime=p+i; }
-    else if (!strncmp(p+i, "desc:", 5)) { if (i) p[i-1]=0; i += 5; desc=p+i; }
-    else if (!strncmp(p+i, "type:", 5)) { if (i) p[i-1]=0; i += 5; type=p+i; }
-    else if (!strncmp(p+i, "offset:", 7)) { if (i) p[i-1]=0; i += 7; offs=p+i; }
-    else if (!strncmp(p+i, "length:", 7)) { if (i) p[i-1]=0; i += 7; len=p+i; }
+    mime += 5;
+    while (mime[mimelen] != ' ' && mime[mimelen]) mimelen++;
   }
 
-  WDL_INT64 ioffs = offs ? (WDL_INT64)atof(offs) : 0;
-  int ilen = len ? atoi(len) : 0;
-
-  bool ok=false;
-  if ((ext || mime) && ioffs > 0 && ilen > 0)
+  int extlen = 0;
+  const char *ext = strstr(infostr,"ext:");
+  if (ext)
   {
-    WDL_FileRead fr(srcfn);
-    if (fr.IsOpen() && fr.GetSize() >= ioffs+ilen)
+    ext += 4;
+    while (ext[extlen] != ' ' && ext[extlen]) extlen++;
+  }
+
+  if (!extlen && !mimelen) return false;
+
+  WDL_FileRead fr(srcfn);
+  if (fr.IsOpen() && fr.GetSize() >= ioffs+ilen)
+  {
+    fr.SetPosition(ioffs);
+
+    char tmppath[2048];
+    tmppath[0]=0;
+    GetTempPath(sizeof(tmppath), tmppath);
+    imgfn->Set(tmppath);
+    imgfn->Append(WDL_get_filepart(srcfn));
+    imgfn->Append(".");
+    if (extlen) imgfn->Append(ext,extlen);
+    else if (mimelen>6 && !strncmp(mime, "image/", 6)) imgfn->Append(mime+6,mimelen-6);
+
+    WDL_FileWrite fw(imgfn->Get());
+    if (fw.IsOpen() && CopyFileData(&fr, &fw, ilen))
     {
-      fr.SetPosition(ioffs);
-
-      char tmppath[2048];
-      tmppath[0]=0;
-      GetTempPath(sizeof(tmppath), tmppath);
-      imgfn->Set(tmppath);
-      imgfn->Append(WDL_get_filepart(srcfn));
-      imgfn->Append(".");
-      if (ext) imgfn->Append(ext);
-      else if (mime && !strncmp(mime, "image/", 6)) imgfn->Append(mime+6);
-
-      WDL_FileWrite fw(imgfn->Get());
-      if (fw.IsOpen() && CopyFileData(&fr, &fw, ilen))
-      {
-        if (desc && imgdesc) imgdesc->Set(desc);
-        if (type && imgtype) imgtype->Set(type);
-        ok=true;
-      }
+      return true;
     }
   }
 
-  return ok;
+  return false;
 }
 
+struct MetadataFilesToDelete
+{
+  WDL_PtrList<char> list;
+  ~MetadataFilesToDelete() {
+    for (int x = 0; x < list.GetSize(); x ++)
+    {
+      DeleteFile(list.Get(x));
+      free(list.Get(x));
+    }
+  }
+};
 
+void ImportMetadataPictureBlobs(const char *fn, WDL_StringKeyedArray<char*> *metadata, WDL_PtrList<char> *filelist)
+{
+  WDL_FastString fs;
+  int v = 0;
+  const char *apic = metadata->Get("ID3:APIC");
+  if (!apic) { v++; apic = metadata->Get("FLACPIC:APIC"); }
+  if (!apic) return;
+  if (!ExportMetadataImageToTmpFile(fn,apic,&fs)) return;
+  metadata->Delete("ID3:APIC");
+  metadata->Delete("FLACPIC:APIC");
+  metadata->Insert(v ? "FLACPIC:APIC_FILE" : "ID3:APIC_FILE", strdup(fs.Get()));
+  filelist->Add(strdup(fs.Get()));
+}
+
+// convert "12345" to "12,345" if original has mindigits or more
+void commaify(WDL_UINT64 val, char *buf, int buflen, int mindigits=5)
+{
+  char tmp[128];
+  snprintf(tmp, sizeof(tmp), "%.0f", (double)val);
+
+  int len = strlen(tmp);
+  if (len >= mindigits && ((len+1)*4/3 <= buflen))
+  {
+    const char *p = tmp;
+    while (len--)
+    {
+      *buf++ = *p++;
+      if (len && !(len%3)) *buf++ = ',';
+    }
+    *buf++ = 0;
+  }
+  else
+  {
+    lstrcpyn(buf, tmp, buflen);
+  }
+}
 
 #endif // _METADATA_H_

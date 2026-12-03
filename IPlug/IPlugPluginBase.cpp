@@ -73,6 +73,7 @@ const char* IPluginBase::GetAPIStr() const
     case kAPIAUv3: return "AUv3";
     case kAPIAAX: return "AAX";
     case kAPIAPP: return "APP";
+    case kAPICLAP: return "CLAP";
     case kAPIWAM: return "WAM";
     case kAPIWEB: return "WEB";
     default: return "";
@@ -83,8 +84,12 @@ const char* IPluginBase::GetArchStr() const
 {
 #if defined OS_WEB
   return "WASM";
-#elif defined __aarch64__
-  return "arm64";
+#elif defined _M_ARM64EC
+  return "arm64ec"; // Windows ARM64 Emulation Compatible
+#elif defined _M_ARM64 || defined __aarch64__
+  return "arm64"; // Native ARM64 (Windows or macOS)
+#elif defined _M_ARM
+  return "arm32"; // 32-bit ARM (Windows)
 #elif defined ARCH_64BIT
   return "x86-64";
 #else
@@ -126,8 +131,11 @@ int IPluginBase::UnserializeParams(const IByteChunk& chunk, int startPos)
     IParam* pParam = mParams.Get(i);
     double v = 0.0;
     pos = chunk.Get(&v, pos);
-    pParam->Set(v);
-    Trace(TRACELOC, "%d %s %f", i, pParam->GetName(), pParam->Value());
+    if (pos >= 0)
+    {
+      pParam->Set(v);
+      Trace(TRACELOC, "%d %s %f", i, pParam->GetName(), pParam->Value());
+    }
   }
 
   OnParamReset(kPresetRecall);
@@ -511,7 +519,7 @@ int IPluginBase::UnserializePresets(const IByteChunk& chunk, int startPos)
   {
     IPreset* pPreset = mPresets.Get(i);
     pos = chunk.GetStr(name, pos);
-    strcpy(pPreset->mName, name.Get());
+    snprintf(pPreset->mName, MAX_PRESET_NAME_LEN, "%s", name.Get());
     
     Trace(TRACELOC, "%d %s", i, pPreset->mName);
     
@@ -834,10 +842,19 @@ bool IPluginBase::LoadPresetFromFXP(const char* file)
       fileSize = ftell(fp);
       rewind(fp);
       
+      if (fileSize <= 0) // ftell error (-1) or empty file: nothing valid to parse
+      {
+        fclose(fp);
+        return false;
+      }
+
       pgm.Resize((int) fileSize);
-      fread(pgm.GetData(), fileSize, 1, fp);
+      const bool readOK = fread(pgm.GetData(), fileSize, 1, fp) == 1;
       
       fclose(fp);
+
+      if (!readOK)
+        return false;
       
       int pos = 0;
       
@@ -925,10 +942,19 @@ bool IPluginBase::LoadBankFromFXB(const char* file)
       fileSize = ftell(fp);
       rewind(fp);
       
+      if (fileSize <= 0) // ftell error (-1) or empty file: nothing valid to parse
+      {
+        fclose(fp);
+        return false;
+      }
+
       bnk.Resize((int) fileSize);
-      fread(bnk.GetData(), fileSize, 1, fp);
+      const bool readOK = fread(bnk.GetData(), fileSize, 1, fp) == 1;
       
       fclose(fp);
+
+      if (!readOK)
+        return false;
       
       int pos = 0;
       

@@ -31,7 +31,7 @@
  */
 
 #ifndef NO_IGRAPHICS
-#if defined(IGRAPHICS_NANOVG) + defined(IGRAPHICS_CANVAS) + defined(IGRAPHICS_SKIA) != 1
+#if defined(IGRAPHICS_NANOVG) + defined(IGRAPHICS_SKIA) != 1
 #error Either NO_IGRAPHICS or one and only one choice of graphics library must be defined!
 #endif
 #endif
@@ -77,6 +77,7 @@ class ITextEntryControl;
 class ICornerResizerControl;
 class IFPSDisplayControl;
 class IBubbleControl;
+class IGraphicsAccessibility;
 
 /**  The lowest level base class of an IGraphics context */
 class IGraphics
@@ -337,14 +338,16 @@ public:
   /** Draw some text to the graphics context in a specific rectangle
    * @param text An IText struct containing font and text properties and layout info
    * @param str The text string to draw
-   * @param bounds The rectangular region in the graphics where you would like to draw the text */
+   * @param bounds The rectangular region in the graphics where you would like to draw the text
+   * @param pBlend Optional blend method */
   void DrawText(const IText& text, const char* str, const IRECT& bounds, const IBlend* pBlend = 0);
 
   /** Draw some text to the graphics context at a point
    * @param text An IText struct containing font and text properties and layout info
    * @param str The text string to draw
    * @param x The x position in the graphics where you would like to draw the text
-   * @param y The y position in the graphics where you would like to draw the text */
+   * @param y The y position in the graphics where you would like to draw the text
+   * @param pBlend Optional blend method */
   void DrawText(const IText& text, const char* str, float x, float y, const IBlend* pBlend = 0);
   
   /** Measure the rectangular region that some text will occupy
@@ -352,6 +355,13 @@ public:
    * @param str The text string to draw
    * @param bounds after calling the method this IRECT will be updated with the rectangular region the text will occupy */
   virtual float MeasureText(const IText& text, const char* str, IRECT& bounds) const;
+  
+  /** Draw some  multi-line text to the graphics context in a specific rectangle (NanoVG only)
+   * @param text An IText struct containing font and text properties and layout info
+   * @param str The text string to draw
+   * @param bounds The rectangular region in the graphics where you would like to draw the text
+   * @param pBlend Optional blend method */
+  virtual void DrawMultiLineText(const IText& text, const char* str, const IRECT& bounds, const IBlend* pBlend = 0) { DrawText(text, "Unsupported", bounds, pBlend); }
 
   /** Get the color at an X, Y location in the graphics context
    * @param x The X coordinate of the pixel
@@ -550,7 +560,7 @@ public:
   /** Applies a drop shadow directly onto a layer
   * @param layer - the layer to add the shadow to 
   * @param shadow - the shadow to add */
-  void ApplyLayerDropShadow(ILayerPtr& layer, const IShadow& shadow);
+  virtual void ApplyLayerDropShadow(ILayerPtr& layer, const IShadow& shadow);
 
   /** Get the contents of a layer as Raw RGBA bitmap data
    * NOTE: you should only call this within IControl::Draw()
@@ -792,6 +802,11 @@ public:
   /** Remove a previously attached platform view from the IGraphics view
    * @param pView the platform view to remove, which would be a HWND on Windows, NSView* on macOS or UIView* on iOS */
   virtual void RemovePlatformView(void* pView) {};
+  
+  /** Hide a previously attached platform view from the IGraphics view
+   * @param pView the platform view to remove, which would be a HWND on Windows, NSView* on macOS or UIView* on iOS
+   * @param hide should it be hidden or not */
+  virtual void HidePlatformView(void* pView, bool hide) {};
 
   /** Get the x, y position of the mouse cursor
    * @param x Where the X position will be stored
@@ -818,12 +833,12 @@ public:
     return oldCursorType;
   }
 
-  /** Call to force end text entry (will cancel any half input text \todo check) */
+  /** Call to force end text entry (will cancel any partial text input) */
   virtual void ForceEndUserEdit() = 0;
     
   /** Open a new platform view for this graphics context
-   * @param pParentWnd void pointer to parent platform window or view handle (if applicable) \todo check
-   * @return void pointer to newly created IGraphics platform view */
+   * @param pParentWnd Pointer to parent platform window or view handle (HWND on Windows, NSView* on macOS)
+   * @return Pointer to the newly created IGraphics platform view */
   virtual void* OpenWindow(void* pParentWnd) = 0;
 
   /** Close the platform view for this graphics context */
@@ -851,16 +866,22 @@ public:
    * @return /c true on success */
   virtual bool SetFilePathInClipboard(const char* path) { return false; }
 
-  /** Call this if you modify control tool tips at runtime. \todo explain */
+  /** Initiate an drag-n-drop operation of an existing file, to be dropped outside of the current window
+   * @param path A CString that contains a path to a file on disk
+   * @param iconBounds The area where the icon should appear
+   * @return /c true on success */
+  virtual bool InitiateExternalFileDragDrop(const char* path, const IRECT& iconBounds) { return false; };
+
+  /** Call this if you modify control tool tips at runtime to refresh the platform tooltip state */
   virtual void UpdateTooltips() = 0;
 
   /** Pop up a modal platform message box dialog.
-   * @param str The text message to display in the dialogue
-   * @param caption The title of the message box window
+   * @param str The text message to display in the dialog
+   * @param title The title of the message box window
    * @param type EMsgBoxType describing the button options available \see EMsgBoxType
    * @param completionHanlder an IMsgBoxCompletionHandlerFunc that will be called when a button is pressed
    * @return EMsgBoxResult signifying which button was pressed */
-  virtual EMsgBoxResult ShowMessageBox(const char* str, const char* caption, EMsgBoxType type, IMsgBoxCompletionHandlerFunc completionHandler = nullptr) = 0;
+  virtual EMsgBoxResult ShowMessageBox(const char* str, const char* title, EMsgBoxType type, IMsgBoxCompletionHandlerFunc completionHandler = nullptr) = 0;
 
   /** Create a platform file prompt dialog to choose a path for opening/saving a single file. NOTE: this method will block the main thread on macOS, unless you speficy the completionHander, which will be called asynchronously when the dialog button is pressed. On iOS, you must supply a completionHander.
    * @param fileName Non const WDL_String reference specifying the file name. Set this prior to calling the method for save dialogs, to provide a default file name. For file-open dialogs, on successful selection of a file this will get set to the file’s name.
@@ -882,11 +903,11 @@ public:
    * @return /c true if prompt completed successfully */
   virtual bool PromptForColor(IColor& color, const char* str = "", IColorPickerHandlerFunc func = nullptr) = 0;
 
-  /** Open a URL in the platform’s default browser
+  /** Open a URL in the platform's default browser
    * @param url CString specifying the URL to open
-   * @param msgWindowTitle \todo ?
-   * @param confirmMsg \todo ?
-   * @param errMsgOnFailure \todo ?
+   * @param msgWindowTitle Title for any confirmation dialog (platform-specific)
+   * @param confirmMsg Confirmation message to display before opening (platform-specific)
+   * @param errMsgOnFailure Error message to display on failure (platform-specific)
    * @return /c true on success */
   virtual bool OpenURL(const char* url, const char* msgWindowTitle = 0, const char* confirmMsg = 0, const char* errMsgOnFailure = 0) = 0;
 
@@ -945,18 +966,32 @@ public:
   virtual void CachePlatformFont(const char* fontID, const PlatformFontPtr& font) = 0;
 
   /** Get the bundle ID on macOS and iOS, returns emtpy string on other OSs */
-  virtual const char* GetBundleID() { return ""; }
+  virtual const char* GetBundleID() const { return ""; }
 
+  /** Get the app group ID on macOS and iOS, returns emtpy string on other OSs */
+  virtual const char* GetAppGroupID() const { return ""; }
+
+  // An RAII helper to manage the IGraphics GL context
+  class ScopedGLContext
+  {
+  public:
+    ScopedGLContext(IGraphics* pGraphics)
+    : mIGraphics(*pGraphics) { mIGraphics.ActivateGLContext(); }
+    ~ScopedGLContext() { mIGraphics.DeactivateGLContext(); }
+  private:
+    IGraphics& mIGraphics;
+  };
+  
 protected:
-  /* Implemented on Windows to store previously active GLContext and HDC for restoring, calls GetDC */
-  virtual void ActivateGLContext() {}; 
+  /* Activate the context for the view (GL only) */
+  virtual void ActivateGLContext() {};
 
-  /* Implemented on Windows to restore previous GL context calls ReleaseDC */
+  /* Deactivate the context for the view (GL only) */
   virtual void DeactivateGLContext() {};
 
   /** Creates a platform native text entry field.
   * @param paramIdx The index of the parameter associated with the text entry field.
-  * @param text The text to be displayed in the text entry field.
+  * @param text The IText style for the text entry field text.
   * @param bounds The rectangle that defines the size and position of the text entry field.
   * @param length The maximum allowed length of the text in the text entry field.
   * @param str The initial string to be displayed in the text entry field. */
@@ -968,7 +1003,7 @@ protected:
    * @param isAsync This gets set true on platforms where popupmenu creation is asyncronous
    * @return A ptr to the chosen IPopupMenu or nullptr in the case of async or dismissed menu */
   virtual IPopupMenu* CreatePlatformPopupMenu(IPopupMenu& menu, const IRECT bounds, bool& isAsync) = 0;
-
+  
 #pragma mark - Base implementation
 public:
   IGraphics(IGEditorDelegate& dlg, int w, int h, int fps = DEFAULT_FPS, float scale = 1.);
@@ -1033,20 +1068,26 @@ public:
    * @param pMenu The menu that was clicked */
   void SetControlValueAfterPopupMenu(IPopupMenu* pMenu);
     
+  /** Called by IOS platform (or other supported platforms) in order to update a control with a deletion interaction on a popup menu.
+   * @param pMenu The menu that an item was deleted in 
+   * @param itemIdx The index of the deleted item */
+  void DeleteFromPopupMenu(IPopupMenu* pMenu, int itemIdx);
+
   /** Sets the minimum and maximum (draw) scaling values
    * @param lo The minimum scalar that the IGraphics context can be scaled down to
    * @param hi The maxiumum scalar that the IGraphics context can be scaled up to */
   void SetScaleConstraints(float lo, float hi);
   
-  /** \todo detailed description of how this works
+  /** Resizes the graphics context to new dimensions and scale
    * @param w New width in pixels
    * @param h New height in pixels
    * @param scale New scale ratio
-   * @param needsPlatformResize This should be true for a "manual" resize from the plug-in UI and false
-   * if being called from IEditorDelegate::OnParentWindowResize(), in order to avoid feedback */
+   * @param needsPlatformResize Set true for manual resize from plug-in UI, false when called from
+   * IEditorDelegate::OnParentWindowResize() to avoid feedback loops */
   void Resize(int w, int h, float scale, bool needsPlatformResize = true);
   
-  /** Enables strict drawing mode. \todo explain strict drawing
+  /** Enables strict drawing mode. When enabled, only dirty controls are redrawn.
+   * When disabled, all controls are redrawn on each frame.
    * @param strict Set /c true to enable strict drawing mode */
   void SetStrictDrawing(bool strict);
 
@@ -1164,6 +1205,9 @@ public:
 
   /**@return \c true if live edit mode is enabled */
   bool LiveEditEnabled() const { return mLiveEdit != nullptr; }
+
+  /** Set a callback for JSON live edit events */
+  void SetLiveEditEventFunc(ILiveEditEventFunc func) { mLiveEditEventFunc = func; }
   
   /** Returns an IRECT that represents the entire UI bounds
    * This is useful for programatically arranging UI elements by slicing up the IRECT using the various IRECT methods
@@ -1181,6 +1225,47 @@ public:
   /** Set a function that is called when key presses are not intercepted by any controls
    * @param keyHandlerFunc A std::function conforming to IKeyHandlerFunc  */
   void SetKeyHandlerFunc(IKeyHandlerFunc func) { mKeyHandlerFunc = func; }
+  
+  /** Get the KeyHandlerFunc if set */
+  IKeyHandlerFunc GetKeyHandlerFunc() { return mKeyHandlerFunc; }
+
+  /** Set a function that is offered files dropped anywhere on the UI, before the control under the drop point
+   * @param func A std::function conforming to IDropHandlerFunc. Return true if it handled the drop, so the control doesn't get it */
+  void SetDropHandlerFunc(IDropHandlerFunc func) { mDropHandlerFunc = func; }
+
+  /** Enable/disable keyboard navigation. When enabled, the tab key moves the keyboard focus between controls, and the arrow, page up/down, home/end, space and return keys operate the control that has the focus.
+   * Keyboard navigation is enabled by default if IGRAPHICS_ACCESSKIT is defined, otherwise it is disabled by default.
+   * @param enable Set \c true to enable keyboard navigation */
+  void EnableKeyboardNavigation(bool enable = true);
+
+  /** @return \c true if keyboard navigation is enabled */
+  bool KeyboardNavigationEnabled() const { return mKeyboardNavEnabled; }
+
+  /** Give a control the keyboard focus
+   * @param pControl The control that should have the keyboard focus, or nullptr to clear the focus
+   * @param nodeIdx For controls that have multiple accessible nodes, the index of the node that should have the focus \see IControl::GetAccessibleNodes()
+   * @param showFocusRing Set \c true to draw a focus ring around the control */
+  void SetKeyboardFocus(IControl* pControl, int nodeIdx = 0, bool showFocusRing = true);
+
+  /** Get the control that has the keyboard focus
+   * @param pNodeIdx Optional pointer to an int, to receive the index of the accessible node that has the focus
+   * @return The control that has the keyboard focus, or nullptr */
+  IControl* GetKeyboardFocus(int* pNodeIdx = nullptr);
+
+  /** Make a control modal, e.g. a dialog or an overlay. While a control is modal, only it and its children (see IControl::GetParent()) can take the keyboard focus, receive key presses and be reached by assistive technology, which is told that the control is modal.
+   * If the keyboard focus is elsewhere it is cleared. Mouse input is not affected.
+   * The modal control is cleared automatically if it is removed. N.B. hiding the control does not clear it, so call SetModalControl(nullptr) when it is dismissed
+   * @param pControl The control that should be modal, or nullptr for no modal control */
+  void SetModalControl(IControl* pControl);
+
+  /** @return The modal control, or nullptr if there isn't one \see SetModalControl() */
+  IControl* GetModalControl();
+
+  /** @return \c true if there is no modal control, or if the control is the modal control or one of its children */
+  bool ControlIsInModalScope(IControl* pControl);
+
+  /** Set the color of the focus ring that is drawn around the control that has the keyboard focus */
+  void SetFocusRingColor(const IColor& color) { mFocusRingColor = color; SetAllControlsDirty(); }
 
   /** A helper to set the IGraphics KeyHandlerFunc in order to make an instrument playable via QWERTY keys
    * @param func A function to do something when a MIDI message is triggered */
@@ -1198,21 +1283,25 @@ public:
 
 private:
   
-  /** \todo */
+  /** Called to perform platform-specific resize operations
+   * @param parentHasResized True if the parent window has already been resized */
   virtual void PlatformResize(bool parentHasResized) {}
   
-  /** \todo */
+  /** Called to update the drawing surface after a resize */
   virtual void DrawResize() {}
-  
+
+  /** Called at the very end of Resize() */
+  virtual void PostResize() {}
+
   /** Draw a region of the graphics (redrawing all contained items)
-   * @param bounds \todo
-   * @param scale \todo */
+   * @param bounds The rectangular region to redraw
+   * @param scale The current draw scale */
   void Draw(const IRECT& bounds, float scale);
   
-  /** \todo
-   * @param pControl \todo
-   * @param bounds \todo
-   * @param scale \todo */
+  /** Draws a single control within the specified bounds
+   * @param pControl Pointer to the control to draw
+   * @param bounds The clipping bounds for the draw operation
+   * @param scale The current draw scale */
   void DrawControl(IControl* pControl, const IRECT& bounds, float scale);
   
   /** Shows a pop up/contextual menu in relation to a rectangular region of the graphics context
@@ -1310,6 +1399,9 @@ public:
   
   /* Called by controls to display text in the bubble control */
   void ShowBubbleControl(IControl* pCaller, float x, float y, const char* str, EDirection dir = EDirection::Horizontal, IRECT minimumContentBounds = IRECT());
+  
+  /* Sets the region of the IGraphics context that should be used for the FPS display */
+  void SetFPSDisplayBounds(const IRECT& bounds) { mPerfDisplayBounds = bounds; }
 
   /** Shows a control to display the frame rate of drawing
    * @param enable \c true to show */
@@ -1501,8 +1593,9 @@ public:
   /** @param x The X coordinate at which the mouse event occurred
    * @param y The Y coordinate at which the mouse event occurred
    * @param mod IMouseMod struct contain information about the modifiers held
-   * @param delta Delta value \todo explain */
-  void OnMouseWheel(float x, float y, const IMouseMod& mod, float delta);
+   * @param delta Scroll amount (positive = up/forward, negative = down/backward)
+   * @return /c true on handled */
+  bool OnMouseWheel(float x, float y, const IMouseMod& mod, float delta);
 
   /** @param x The X coordinate of the mouse cursor at the time of the key press
    * @param y The Y coordinate of the mouse cursor at the time of the key press
@@ -1558,8 +1651,8 @@ public:
   /** Used to tell the graphics context to stop tracking mouse interaction with a control */
   void ReleaseMouseCapture();
 
-  /** @return \c true if the context can handle mouse overs */
-  bool CanEnableMouseOver() const { return mEnableMouseOver; }
+  /** @return \c true if the context has mouse overs enabled */
+  bool MouseOverEnabled() const { return mEnableMouseOver; }
 
   /** @return An integer representing the control index in IGraphics::mControls which the mouse is over, or -1 if it is not */
   inline int GetMouseOver() const { return mMouseOverIdx; }
@@ -1642,7 +1735,7 @@ public:
    * @param name CString name to associate with the SVG
    * @param pData Pointer to the SVG file data
    * @param dataSize Size (in bytes) of the data at \c pData
-   * @param units \todo
+   * @param units The length units used in the SVG (e.g. "px", "pt", "mm")
    * @param dpi The dots per inch of the SVG file
    * @return An ISVG representing the image */
   virtual ISVG LoadSVG(const char* name, const void* pData, int dataSize, const char* units = "px", float dpi = 72.f);
@@ -1667,6 +1760,9 @@ public:
   void ClearGestureRegions();
 
 protected:
+  /** Apply the configured drawing-scale limits. */
+  float ConstrainDrawScale(float scale) const { return Clip(scale, mMinScale, mMaxScale); }
+
   /** Drawing API method to load a bitmap, called internally
    * @param fileNameOrResID A CString absolute path or resource ID
    * @param scale Integer to identify the scale of the resource, for multi-scale bitmaps
@@ -1687,7 +1783,7 @@ protected:
    * @param width The desired width
    * @param height The desired height
    * @param scale The scale in relation to 1:1 pixels
-   * @param drawScale \todo
+   * @param drawScale The current draw scale for the graphics context
    * @param cacheable Used to make sure the underlying bitmap can be shared between plug-in instances
    * @return APIBitmap* The new API Bitmap */
   virtual APIBitmap* CreateAPIBitmap(int width, int height, float scale, double drawScale, bool cacheable = false) = 0;
@@ -1697,9 +1793,6 @@ protected:
    * @param font Valid PlatformFontPtr, loaded via LoadPlatformFont
    * @return bool \c true if the font was loaded successfully */
   virtual bool LoadAPIFont(const char* fontID, const PlatformFontPtr& font) = 0;
-
-  /** Specialized in IGraphicsCanvas drawing backend */
-  virtual bool AssetsLoaded() { return true; }
     
   /** @return int The index of the alpha component in a drawing backend's pixel (RGBA or ARGB) */
   virtual int AlphaChannel() const = 0;
@@ -1707,51 +1800,51 @@ protected:
   /** @return bool \c true if the drawing backend flips images (e.g. OpenGL) */
   virtual bool FlippedBitmap() const = 0;
 
-  /** Search for a bitmap image resource matching the target scale 
-   * @param fileName \todo
-   * @param type \todo 
-   * @param result \todo
-   * @param targetScale \todo
-   * @param sourceScale \todo
-   * @return EResourceLocation \todo */
+  /** Search for a bitmap image resource matching the target scale
+   * @param fileName The base filename to search for
+   * @param type The file extension (e.g. "png", "jpg")
+   * @param result Output string to receive the found resource path
+   * @param targetScale The desired scale factor to find
+   * @param sourceScale Output parameter set to the actual scale of the found resource
+   * @return EResourceLocation::kNotFound if not found, kAbsolutePath for file system paths, or kWinBinary/kPreloadedTexture for embedded resources */
   EResourceLocation SearchImageResource(const char* fileName, const char* type, WDL_String& result, int targetScale, int& sourceScale);
 
   /** Search the static storage cache for a bitmap image resource matching the target scale
-   * @param fileName \todo
-   * @param targetScale \todo
-   * @param sourceScale \todo
-   * @return  pointer to the bitmap in the cache,  or null pointer if not found */
+   * @param fileName The filename key to search for
+   * @param targetScale The desired scale factor
+   * @param sourceScale Output parameter set to the actual scale of the found bitmap
+   * @return Pointer to the bitmap in the cache, or nullptr if not found */
   APIBitmap* SearchBitmapInCache(const char* fileName, int targetScale, int& sourceScale);
 
-  /** \todo
-   * @param text \todo
-   * @param str \todo
-   * @param bounds \todo
-   * @return The width of the text */
+  /** Internal method to measure text dimensions
+   * @param text The text style to use for measurement
+   * @param str The string to measure
+   * @param bounds Output rectangle updated with the measured text bounds
+   * @return The width of the measured text */
   virtual float DoMeasureText(const IText& text, const char* str, IRECT& bounds) const = 0;
     
-  /** \todo
-   * @param text \todo
-   * @param str \todo
-   * @param bounds \todo
-   * @param pBlend \todo */
+  /** Internal method to draw text
+   * @param text The text style to use for drawing
+   * @param str The string to draw
+   * @param bounds The bounding rectangle for the text
+   * @param pBlend Optional blend mode */
   virtual void DoDrawText(const IText& text, const char* str, const IRECT& bounds, const IBlend* pBlend = nullptr) = 0;
 
-  /** \todo
-   * @param text \todo
-   * @param bounds \todo
-   * @param rect \todo */
+  /** Measures text bounds accounting for rotation
+   * @param text The text style containing rotation angle
+   * @param bounds The original bounding rectangle
+   * @param rect Output rectangle updated with rotated text bounds */
   void DoMeasureTextRotation(const IText& text, const IRECT& bounds, IRECT& rect) const;
   
-  /** \todo
-   * @param text \todo
-   * @param bounds \todo
-   * @param rect \todo
-   * @param tx \todo
-   * @param ty \todo */
+  /** Calculates rotation parameters for text drawing
+   * @param text The text style containing rotation angle
+   * @param bounds The bounding rectangle for the text
+   * @param rect The text measurement rectangle
+   * @param tx Output x translation for rotation center
+   * @param ty Output y translation for rotation center */
   void CalculateTextRotation(const IText& text, const IRECT& bounds, IRECT& rect, double& tx, double& ty) const;
   
-  /** @return float \todo */
+  /** @return The combined scale factor for backing pixels (screen scale * draw scale) */
   virtual float GetBackingPixelScale() const { return GetScreenScale() * GetDrawScale(); };
 
   IMatrix GetTransformMatrix() const { return mTransform; }
@@ -1762,6 +1855,14 @@ private:
   {
     mMouseOver = nullptr;
     mMouseOverIdx = -1;
+  }
+
+  bool HasLiveEditEventFunc() const { return static_cast<bool>(mLiveEditEventFunc); }
+
+  void EmitLiveEditEvent(const char* eventJson) const
+  {
+    if (mLiveEditEventFunc)
+      mLiveEditEventFunc(eventJson);
   }
   
   WDL_PtrList<IControl> mControls;
@@ -1776,6 +1877,8 @@ private:
   std::unique_ptr<IControl> mLiveEdit;
   
   IPopupMenu mPromptPopupMenu;
+  
+  IRECT mPerfDisplayBounds;
   
   WDL_String mSharedResourcesSubPath;
   
@@ -1813,13 +1916,44 @@ private:
   bool mResizingInProcess = false;
   bool mLayoutOnResize = false;
   bool mEnableMultiTouch = false;
+  IControl* mKeyboardFocus = nullptr; // N.B. use GetKeyboardFocus(), which checks that the control still exists
+  int mKeyboardFocusNodeIdx = 0;
+  IControl* mModalControl = nullptr; // N.B. use GetModalControl(), which checks that the control still exists
+  bool mFocusRingVisible = false;
+#ifdef IGRAPHICS_ACCESSKIT
+  bool mKeyboardNavEnabled = true;
+#else
+  bool mKeyboardNavEnabled = false;
+#endif
+  IColor mFocusRingColor = IColor(255, 0, 122, 255);
+  // Native Linux host windows resize the layout unless a mode is explicitly
+  // selected with AttachCornerResizer(), including for docked REAPER editors.
+#ifdef OS_LINUX
+  EUIResizerMode mGUISizeMode = EUIResizerMode::Size;
+#else
   EUIResizerMode mGUISizeMode = EUIResizerMode::Scale;
+#endif
   double mPrevTimestamp = 0.;
   IKeyHandlerFunc mKeyHandlerFunc = nullptr;
+  IDropHandlerFunc mDropHandlerFunc = nullptr;
   IDisplayTickFunc mDisplayTickFunc = nullptr;
   IUIAppearanceChangedFunc mAppearanceChangedFunc = nullptr;
+  ILiveEditEventFunc mLiveEditEventFunc = nullptr;
   
+  /** Handle a key press for keyboard navigation @return \c true if the key press was handled */
+  bool OnKeyboardNavigation(const IKeyPress& key);
+
+  /** Move the keyboard focus to the next or previous focusable control @return \c true if the focus was moved */
+  bool MoveKeyboardFocus(bool forwards);
+
+  /** Draw the keyboard focus ring, if it intersects with the bounds */
+  void DrawFocusRing(const IRECT& bounds);
+
 protected:
+#ifdef IGRAPHICS_ACCESSKIT
+  /** Created by the platform class when the window is opened, if the platform is supported */
+  std::unique_ptr<IGraphicsAccessibility> mAccessibility;
+#endif
   IGEditorDelegate* mDelegate;
   bool mCursorHidden = false;
   bool mCursorLock = false;
